@@ -1,5 +1,7 @@
 const { Server } = require("socket.io")
 const jwt = require("jsonwebtoken")
+const Redis = require("ioredis");
+const { getRedisConnection, reportRedisError } = require("./config/redis");
 
 let io
 
@@ -54,30 +56,17 @@ module.exports = {
   emitToUser,
   emitVideoUpdate,
 }
-// ADD FROM HERE ↓
-const Redis = require("ioredis");
-
-const subscriber = new Redis({
-  host: process.env.REDIS_HOST || "localhost",
-  port: parseInt(process.env.REDIS_PORT) || 6379,
-  ...(process.env.REDIS_PASSWORD ? { password: process.env.REDIS_PASSWORD } : {}),
-  ...(process.env.REDIS_TLS === "true" ? { tls: { rejectUnauthorized: false } } : {}),
-});
-
-
-// const subscriber = new Redis({
-//   host: process.env.REDIS_HOST || "localhost",
-//   port: parseInt(process.env.REDIS_PORT) || 6379,
-//   ...(process.env.REDIS_PASSWORD && { password: process.env.REDIS_PASSWORD }),
-//   ...(process.env.REDIS_TLS === "true" && { tls: {} }),
-// });
-
-subscriber.subscribe("video:updates", (err) => {
-  if (err) console.error("Redis subscribe error:", err);
-  else console.log("Subscribed to video:updates channel");
-});
+const subscriber = new Redis(getRedisConnection("subscriber"));
+subscriber.on("error", (error) => reportRedisError("subscriber", error));
+subscriber.subscribe("video:updates").catch((error) => reportRedisError("subscriber", error));
 
 subscriber.on("message", (channel, message) => {
-  const data = JSON.parse(message);
-  emitToUser(data.userId, "video:update", data);
+  try {
+    const data = JSON.parse(message);
+    if (typeof data?.userId === "string" && typeof data.videoId === "string") {
+      emitToUser(data.userId, "video:update", data);
+    }
+  } catch {
+    console.warn("[redis:subscriber] ignored invalid update");
+  }
 });
