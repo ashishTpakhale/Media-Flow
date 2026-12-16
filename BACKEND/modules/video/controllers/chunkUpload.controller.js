@@ -21,18 +21,24 @@ const initChunkSession = async (req, res) => {
       return res.status(404).json({ message: "Video not found or forbidden" });
     }
 
+    const partSize = Number(chunkSize) || 5 * 1024 * 1024;
+    // Individual UploadChunk rows still use a signed 32-bit byte count.
+    if (!Number.isInteger(partSize) || partSize < 1 || partSize > 2147483647) {
+      return res.status(400).json({ message: "Invalid multipart chunk size" });
+    }
+
     const session = await prisma.uploadSession.upsert({
       where: { videoId },
       update: {
         totalChunks: Number(totalChunks) || 1,
-        chunkSize: Number(chunkSize) || 5 * 1024 * 1024,
+        chunkSize: partSize,
         totalSize: BigInt(totalSize || 0),
         status: "IN_PROGRESS",
       },
       create: {
         videoId,
         totalChunks: Number(totalChunks) || 1,
-        chunkSize: Number(chunkSize) || 5 * 1024 * 1024,
+        chunkSize: partSize,
         totalSize: BigInt(totalSize || 0),
         status: "IN_PROGRESS",
       },
@@ -43,7 +49,7 @@ const initChunkSession = async (req, res) => {
       sessionId: session.id,
       videoId,
       totalChunks: session.totalChunks,
-      chunkSize: session.chunkSize,
+      chunkSize: Number(session.chunkSize),
     });
   } catch (err) {
     console.error("initChunkSession error:", err);

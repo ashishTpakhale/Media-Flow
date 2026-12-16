@@ -203,3 +203,67 @@ test("upgrading the released schema restores searchable vectors and trigram inde
     ORDER BY title <-> 'anamorpic' LIMIT 2000
   `), /video_title_trgm_idx/);
 });
+
+test("upload initialization persists a 5 GiB session and keeps chunk responses numeric", { skip: skipped }, async (t) => {
+  const db = createDatabase(t);
+  deploy(t, db);
+  sql(db, `
+    INSERT INTO "User" (id, email, username, "passwordHash", "updatedAt")
+      VALUES ('owner', 'owner@example.invalid', 'owner', 'fixture', now());
+    INSERT INTO "Video" (id, title, "userId", "updatedAt")
+      VALUES ('chunked', 'Multipart fixture', 'owner', now());
+  `);
+  const settings = {
+    DATABASE_URL: db.href,
+    S3_ENDPOINT: "http://127.0.0.1:1",
+    S3_REGION: "us-east-1",
+    S3_ACCESS_KEY: "test-only",
+    S3_SECRET_KEY: "test-only",
+    S3_RAW_BUCKET: "raw-videos",
+  };
+  for (const [key, value] of Object.entries(settings)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  const { createUpload } = require("../../modules/video/controllers/upload");
+  const { initChunkSession } = require("../../modules/video/controllers/chunkUpload.controller");
+  async function request(controller, body) {
+    const response = {
+      statusCode: 200,
+      status(code) { this.statusCode = code; return this; },
+      json(value) { this.data = JSON.parse(JSON.stringify(value)); },
+    };
+    await controller({ user: { id: "owner" }, body }, response);
+    return response;
+  }
+
+  const maxBytes = String(5 * 1024 ** 3);
+  const upload = await request(createUpload, {
+    title: "Large file fixture", originalName: "fixture.mp4", mimeType: "video/mp4", fileSize: maxBytes,
+  });
+  assert.equal(upload.statusCode, 200, "Single-file upload initialization should accept 5 GiB");
+  assert.match(upload.data.uploadUrl, /^http:\/\/127\.0\.0\.1:1\//);
+  assert.equal(sql(db, `
+    SELECT "chunkSize" || ':' || "totalSize" FROM "UploadSession" s
+    JOIN "Video" v ON v.id = s."videoId" WHERE v.title = 'Large file fixture'
+  `), maxBytes + ":" + maxBytes);
+  const oversized = await request(createUpload, {
+    title: "Oversized file fixture", originalName: "fixture.mp4",
+    mimeType: "video/mp4", fileSize: String(Number(maxBytes) + 1),
+  });
+  assert.equal(oversized.statusCode, 400);
+
+  const chunkSession = await request(initChunkSession, {
+    videoId: "chunked", totalChunks: 2, chunkSize: 5 * 1024 ** 2, totalSize: 10 * 1024 ** 2,
+  });
+  assert.equal(chunkSession.statusCode, 200);
+  assert.equal(chunkSession.data.chunkSize, 5 * 1024 ** 2);
+  const oversizedPart = await request(initChunkSession, {
+    videoId: "chunked", totalChunks: 2, chunkSize: 2147483648, totalSize: 4294967296,
+  });
+  assert.equal(oversizedPart.statusCode, 400);
+});

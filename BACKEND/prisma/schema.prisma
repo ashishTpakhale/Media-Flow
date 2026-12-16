@@ -135,7 +135,7 @@ model UploadSession {
   
   totalChunks     Int
   uploadedChunks  Int      @default(0)
-  chunkSize       Int // in bytes
+  chunkSize       BigInt // bytes in one logical chunk, including single-file uploads
   totalSize       BigInt
   
   status          UploadStatus @default(IN_PROGRESS)
