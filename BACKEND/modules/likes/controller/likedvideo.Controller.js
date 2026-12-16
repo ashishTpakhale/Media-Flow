@@ -1,5 +1,6 @@
 const { PrismaClient } = require("@prisma/client");
-const { getPublicStorageUrl } = require("../../../config/storageUrl");
+const { discoverableVideos } = require("../../video/videoAccess");
+const { videoFields, videoCard } = require("../../video/videoPresentation");
 const prisma = new PrismaClient();
 
 const likeVideo = async (req, res) => {
@@ -52,38 +53,17 @@ const unlikeVideo = async (req, res) => {
 const likedvideos = async (req, res) => {
   try {
     const userId = req.user.id;
-    const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
 
     const likes = await prisma.like.findMany({
-      where: { userId },
+      where: { userId, video: discoverableVideos() },
       orderBy: { createdAt: "desc" },
       take: 50,
       include: {
-        video: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                username: true,
-                displayName: true,
-                avatarUrl: true,
-              },
-            },
-          },
-        },
+        video: { select: videoFields },
       },
     });
 
-    const filteredLikes = likes
-      .filter((l) => l.video?.status === "READY" && l.video?.visibility === "PUBLIC")
-      .map((l) => ({
-        ...l,
-        video: {
-          ...l.video,
-          thumbnailUrl: getPublicStorageUrl(processedBucket, l.video.thumbnailUrl),
-          views: Number(l.video.views),
-        },
-      }));
+    const filteredLikes = likes.map((like) => ({ ...like, video: videoCard(like.video) }));
 
     return res.json({
       success: true,

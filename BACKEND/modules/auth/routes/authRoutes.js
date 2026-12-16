@@ -1,6 +1,7 @@
 const express = require("express");
 const { registerUser, loginUser, updateUser, deleteUser, aboutme, getMyUploadedVideos, getChannelDetails } = require("../controller/authController");
 const { authMiddleware } = require("../../../middleware/authMiddleware");
+const { noStore } = require("../../video/videoAccess");
 const upload = require("../../../middleware/upload");
 
 
@@ -20,8 +21,8 @@ router.put(
   updateUser
 );
 router.delete("/delete", authMiddleware, deleteUser);
-router.get("/my-videos", authMiddleware, getMyUploadedVideos);
+router.get("/my-videos", noStore, authMiddleware, getMyUploadedVideos);
 
-router.get("/channel/:channelId", getChannelDetails);
+router.get("/channel/:channelId", noStore, getChannelDetails);
 
 module.exports = router;

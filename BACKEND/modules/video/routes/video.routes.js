@@ -17,27 +17,17 @@ const { getRecommendationsForVideo } = require("../../recommendation/services/vi
 const { recordView } = require("../controllers/recordView.controller");
 const { getWatchRecommendations } = require("../../recommendation/controller/recommend.controller");
 const { getAutoplayNext } = require("../../recommendation/controller/autoplay.controller");
-const { likedvideos, likeVideo, unlikeVideo, getVideoLikes } = require("../../likes/controller/likedvideo.Controller");
-const {
-  getComments,
-  getReplies,
-  createComment,
-  editComment,
-  deleteComment,
-  toggleCommentLike,
-} = require("../../comment/controller/Comment.controller");
+const likeRoutes = require("../../likes/routes/videoLike.routes");
+const commentRoutes = require("../../comment/routes/comment.routes");
 const multer = require("multer");
 const upload = multer({ storage: multer.memoryStorage() });
 
 const router = express.Router();
 router.use(noStore);
 const canView = requireVideoAccess();
-const canViewFromVideoId = requireVideoAccess("videoId");
 
-// liked videos routes FIRST
-router.get("/likedvideos", authMiddleware, likedvideos);
-router.post("/like/:videoId", authMiddleware, canViewFromVideoId, likeVideo);
-router.delete("/like/:videoId", authMiddleware, canViewFromVideoId, unlikeVideo);
+// Register the static liked-videos route before the parameterized video route.
+router.use(likeRoutes);
 
 const {
   initChunkSession,
@@ -73,14 +63,8 @@ router.post("/:id/view", authMiddleware, canView, recordView);
 router.get("/:id/recommend", optionalAuth, canView, getWatchRecommendations);
 
 router.post("/:id/retry-processing", authMiddleware, retryProcessing);
-router.get("/:id/likes", optionalAuth, canView, getVideoLikes);
 
 // ─── COMMENT ROUTES ────────────────────────────────────────────────────────────
-router.get("/:id/comments", optionalAuth, canView, getComments);
-router.post("/:id/comments", authMiddleware, canView, createComment);
-router.put("/:id/comments/:commentId", authMiddleware, canView, editComment);
-router.delete("/:id/comments/:commentId", authMiddleware, canView, deleteComment);
-router.get("/:id/comments/:commentId/replies", optionalAuth, canView, getReplies);
-router.post("/:id/comments/:commentId/like", authMiddleware, canView, toggleCommentLike);
+router.use(commentRoutes);
 
 module.exports = router;

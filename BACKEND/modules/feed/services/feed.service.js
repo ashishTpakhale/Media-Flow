@@ -1,3 +1,4 @@
+const { discoverableVideos } = require("../../video/videoAccess");
 const { PrismaClient } = require("@prisma/client");
 const redis = require("../../../lib/redis");
 const { getPublicStorageUrl } = require("../../../config/storageUrl");
@@ -18,8 +19,7 @@ async function getTrendingVideos(limit = 20) {
   // Fetch top candidates instead of unconstrained full table scan
   const candidates = await prisma.video.findMany({
     where: {
-      status: "READY",
-      visibility: "PUBLIC",
+      ...discoverableVideos(),
     },
     take: 100,
     orderBy: [
@@ -78,7 +78,7 @@ async function getTrendingVideos(limit = 20) {
     .slice(0, limit);
 
   try {
-    await redis.set(cacheKey, JSON.stringify(result), "EX", TRENDING_CACHE_TTL);
+    await redis.set(cacheKey, JSON.stringify(result.map((video) => video.id)), "EX", TRENDING_CACHE_TTL);
   } catch (err) {}
 
   return result;
@@ -98,8 +98,7 @@ async function getPersonalizedVideos(userId, limit = 20) {
 
   const videos = await prisma.video.findMany({
     where: {
-      status: "READY",
-      visibility: "PUBLIC",
+      ...discoverableVideos(),
       // Do not show recently watched videos
       id: { notIn: watchedIds },
     },

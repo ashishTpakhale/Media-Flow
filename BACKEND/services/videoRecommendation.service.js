@@ -1,3 +1,4 @@
+const { discoverableVideos } = require("../modules/video/videoAccess");
 const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
 
@@ -27,8 +28,7 @@ async function getVideoRecommendations(videoId, limit = 10) {
   const sameCreator = await prisma.video.findMany({
     where: {
       userId: currentVideo.userId,
-      status: "READY",
-      visibility: "PUBLIC",
+      ...discoverableVideos(),
       NOT: { id: videoId },
     },
     orderBy: { createdAt: "desc" },
@@ -53,8 +53,7 @@ async function getVideoRecommendations(videoId, limit = 10) {
   if (userIds.length > 0) {
     const collaborative = await prisma.video.findMany({
       where: {
-        status: "READY",
-        visibility: "PUBLIC",
+        ...discoverableVideos(),
         watchHistory: {
           some: {
             userId: { in: userIds },
@@ -76,8 +75,7 @@ async function getVideoRecommendations(videoId, limit = 10) {
   // 4️ Trending fallback
   const trending = await prisma.video.findMany({
     where: {
-      status: "READY",
-      visibility: "PUBLIC",
+      ...discoverableVideos(),
       NOT: { id: videoId },
     },
     orderBy: [

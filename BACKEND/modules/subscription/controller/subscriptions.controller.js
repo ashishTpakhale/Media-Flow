@@ -1,6 +1,7 @@
 
 const { PrismaClient } = require("@prisma/client");
-const { getPublicStorageUrl } = require("../../../config/storageUrl");
+const { videoCard, videoFields } = require("../../video/videoPresentation");
+const { accessibleVideos, discoverableVideos } = require("../../video/videoAccess");
 const prisma = new PrismaClient();
 
 //send the video id to get the exact video from which the user subscribed
@@ -14,6 +15,13 @@ const subscribeChannel = async (req, res) => {
       return res.status(400).json({ message: "Cannot subscribe to yourself" });
     }
 
+    if (videoId) {
+      const video = typeof videoId === "string" && await prisma.video.findFirst({
+        where: { id: videoId, userId: channelId, ...accessibleVideos(subscriberId) },
+        select: { id: true },
+      });
+      if (!video) return res.status(404).json({ message: "Video not found" });
+    }
     await prisma.subscription.upsert({
       where: {
         subscriberId_channelId: {
@@ -146,29 +154,15 @@ const getSubscribedVideos = async (req, res) => {
     const videos = await prisma.video.findMany({
       where: {
         userId: { in: channelIds },
-        status: "READY",
-        visibility: "PUBLIC",
+        ...discoverableVideos(),
       },
       orderBy: { createdAt: "desc" },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            avatarUrl: true,
-          },
-        },
-      },
+      select: videoFields,
     });
 
-    const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
     return res.json({
       success: true,
-      videos: videos.map((v) => ({
-        ...v,
-        thumbnailUrl: getPublicStorageUrl(processedBucket, v.thumbnailUrl),
-        views: Number(v.views),
-      })),
+      videos: videos.map(videoCard),
     });
 
   } catch (error) {

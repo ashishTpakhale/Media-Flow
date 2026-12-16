@@ -6,7 +6,8 @@ const blendService = require("../services/blend.service");
 const queryParser = require("../../../queryParser");
 const prisma = require("../../../lib/prisma");
 const redis = require("../../../lib/redis");
-const { getPublicStorageUrl } = require("../../../config/storageUrl");
+const { discoverableVideos } = require("../../video/videoAccess");
+const { videoThumbnail } = require("../../video/videoPresentation");
 
 /* ------------------ USER CONTEXT BUILDER ------------------ */
 async function buildUserContext(userId) {
@@ -72,7 +73,7 @@ module.exports = {
 
       if (videoCandidates.length && type !== "channel") {
         const fetchedVideos = await prisma.video.findMany({
-          where: { id: { in: videoCandidates } },
+          where: { id: { in: videoCandidates }, ...discoverableVideos() },
           select: {
             id: true,
             title: true,
@@ -116,7 +117,7 @@ module.exports = {
             _count: {
               select: {
                 subscribers: true,
-                videos: true
+                videos: { where: discoverableVideos() }
               }
             }
           }
@@ -163,7 +164,7 @@ module.exports = {
         id: video.id,
         title: video.title,
         description: video.description,
-        thumbnailUrl: getPublicStorageUrl(process.env.S3_PROCESSED_BUCKET || "processed-videos", video.thumbnailUrl),
+        thumbnailUrl: videoThumbnail(video),
         duration: video.duration,
         views: video.views,
         createdAt: video.createdAt,
@@ -229,7 +230,7 @@ module.exports = {
           }),
           "EX",
           600 // 10 minutes
-        );
+        ).catch(() => {});
       }
 
       /* ---------- Response ---------- */

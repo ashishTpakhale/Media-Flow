@@ -1,3 +1,4 @@
+const { discoverableVideos } = require("../../video/videoAccess");
 const { PrismaClient } = require("@prisma/client");
 const redis = require("../../../lib/redis");
 const prisma = new PrismaClient();
@@ -60,8 +61,7 @@ async function getRelatedVideos({ videoId, userId, limit = 10 }) {
     videos = await prisma.video.findMany({
       where: {
         id: { in: rankedIds },
-        status: "READY",
-        visibility: "PUBLIC",
+        ...discoverableVideos(),
       },
       include: {
         user: {
@@ -77,8 +77,7 @@ async function getRelatedVideos({ videoId, userId, limit = 10 }) {
     const fallback = await prisma.video.findMany({
       where: {
         id: { notIn: Array.from(existingIds) },
-        status: "READY",
-        visibility: "PUBLIC",
+        ...discoverableVideos(),
       },
       orderBy: [{ views: "desc" }, { createdAt: "desc" }],
       take: limit - videos.length,
@@ -102,7 +101,7 @@ async function getRelatedVideos({ videoId, userId, limit = 10 }) {
   }));
 
   try {
-    await redis.set(cacheKey, JSON.stringify(result), "EX", CACHE_TTL);
+    await redis.set(cacheKey, JSON.stringify(result.map((video) => video.id)), "EX", CACHE_TTL);
   } catch (err) {}
 
   return result;

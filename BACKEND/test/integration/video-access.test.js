@@ -201,3 +201,99 @@ test("actual API protects metadata, HLS, native playback cookies and thumbnails"
     }
   }
 });
+
+test("comment resources and video interactions use the video's access policy", options, async (t) => {
+  const f = await fixtures(t);
+  const privateVideo = await f.addVideo("PRIVATE");
+  const publicVideo = await f.addVideo("PUBLIC");
+  const unlistedVideo = await f.addVideo("UNLISTED");
+  const posted = await f.request("/api/videos/" + privateVideo.id + "/comments", f.owner, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: '{"content":"Owner only"}',
+  });
+  assert.equal(posted.status, 201);
+  const commentId = JSON.parse(posted.body).id;
+  const comments = "/api/videos/" + privateVideo.id + "/comments";
+  assert.equal((await f.request(comments, f.owner)).status, 200);
+  assert.equal((await f.request(comments)).status, 404);
+  assert.equal((await f.request(comments, f.other, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: '{"content":"Unauthorized"}',
+  })).status, 404);
+  assert.equal((await f.request(comments + "/" + commentId + "/like", f.other, { method: "POST" })).status, 404);
+
+  const mismatched = "/api/videos/" + publicVideo.id + "/comments/" + commentId;
+  assert.equal((await f.request(mismatched + "/replies", f.owner)).status, 404);
+  assert.equal((await f.request(mismatched + "/like", f.owner, { method: "POST" })).status, 404);
+  assert.equal((await f.request(mismatched, f.owner, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: '{"content":"Wrong video"}',
+  })).status, 404);
+  assert.equal((await f.request(mismatched, f.owner, { method: "DELETE" })).status, 404);
+  assert.equal((await f.db.comment.findUnique({ where: { id: commentId } })).content, "Owner only");
+  assert.equal((await f.request("/api/videos/" + unlistedVideo.id + "/comments")).status, 200);
+
+  for (const route of ["/api/videos/", "/api/feed/"]) {
+    assert.equal((await f.request(route + privateVideo.id + "/view", f.other, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: '{"watchDuration":22}',
+    })).status, 404);
+  }
+  assert.equal((await f.request("/api/videos/like/" + privateVideo.id, f.other, { method: "POST" })).status, 404);
+  assert.equal((await f.request("/api/videos/" + privateVideo.id + "/likes", f.other)).status, 404);
+  assert.equal((await f.request("/api/videos/like/" + unlistedVideo.id, f.other, { method: "POST" })).status, 200);
+  assert.equal((await f.request("/api/subscribe/" + f.owner, f.other, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ videoId: privateVideo.id }),
+  })).status, 404);
+  for (const route of ["recommend", "recommendations", "related", "autoplay"]) {
+    assert.equal((await f.request("/api/videos/" + privateVideo.id + "/" + route, f.other)).status, 404);
+  }
+});
+
+test("live visibility and schedules override stale discovery cache entries", options, async (t) => {
+  const f = await fixtures(t);
+  const publicVideo = await f.addVideo("PUBLIC");
+  const changed = await f.addVideo("PUBLIC");
+  const unlisted = await f.addVideo("UNLISTED");
+  const scheduled = await f.addVideo("PUBLIC", { scheduledAt: new Date(Date.now() + 3600_000) });
+  const pending = await f.addVideo("PUBLIC", { status: "PROCESSING" });
+  const rows = [publicVideo, changed, unlisted, scheduled, pending];
+  const query = "privacyfixture";
+  await f.cache("feed:trending:global:20", rows);
+  await f.cache("hybrid:" + f.other, rows);
+  await f.cache("recommendations:related:" + publicVideo.id + ":10", rows);
+  await f.cache("search:candidates:v4:video:" + query, {
+    videoCandidates: rows.map((video) => video.id), channelCandidates: [],
+  });
+  await f.db.subscription.create({ data: { subscriberId: f.other, channelId: f.owner } });
+
+  const before = await f.request("/api/feed/trending");
+  assert.equal(before.status, 200);
+  assert.ok(before.body.includes(changed.id));
+
+  const updated = await f.request("/api/videos/" + changed.id, f.owner, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: '{"visibility":"PRIVATE"}',
+  });
+  assert.equal(updated.status, 200);
+  const routes = [
+    ["/api/feed/home", null],
+    ["/api/feed/trending", null],
+    ["/api/feed/hybrid", f.other],
+    ["/api/subscriptions/videos", f.other],
+    ["/api/channel/" + f.owner, null],
+    ["/api/videos/" + publicVideo.id + "/recommend", null],
+    ["/api/videos/" + publicVideo.id + "/related", null],
+    ["/api/search?type=video&q=" + query, null],
+  ];
+  for (const [route, viewer] of routes) {
+    const response = await f.request(route, viewer);
+    assert.equal(response.status, 200, route);
+    assert.ok(response.body.includes(publicVideo.id), route);
+    for (const hidden of [changed, unlisted, scheduled, pending]) {
+      assert.ok(!response.body.includes(hidden.id), route);
+    }
+    assert.ok(!response.body.includes("originalFileUrl") && !response.body.includes("masterPlaylist"), route);
+  }
+  assert.equal((await f.request("/api/videos/" + scheduled.id)).status, 404);
+  assert.equal((await f.request("/api/videos/" + scheduled.id, f.owner)).status, 200);
+  const studio = await f.request("/api/my-videos", f.owner);
+  assert.equal(studio.status, 200);
+  assert.ok(studio.body.includes(changed.id) && !studio.body.includes("originalFileUrl"));
+});

@@ -5,17 +5,9 @@ const { getHybridFeed } = require("../../recommendation/services/hybridRank.serv
 const prisma = new PrismaClient();
 const PAGE_SIZE = 10;
 
-const { getPublicStorageUrl } = require("../../../config/storageUrl");
-
-function serializeVideo(video) {
-  const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
-  return {
-    ...video,
-    thumbnailUrl: getPublicStorageUrl(processedBucket, video.thumbnailUrl),
-    views: Number(video.views),
-    fileSize: video.fileSize ? Number(video.fileSize) : null,
-  };
-}
+const { discoverableVideos } = require("../../video/videoAccess");
+const { videoCard, videoFields } = require("../../video/videoPresentation");
+const { discoverableCards } = require("../../video/discoverableCards");
 
 const getHomeFeed = async (req, res) => {
   try {
@@ -23,8 +15,7 @@ const getHomeFeed = async (req, res) => {
 
     const videos = await prisma.video.findMany({
       where: {
-        status: "READY",
-        visibility: "PUBLIC",
+        ...discoverableVideos(),
       },
       orderBy: { createdAt: "desc" },
       take: PAGE_SIZE + 1,
@@ -32,11 +23,7 @@ const getHomeFeed = async (req, res) => {
         cursor: { createdAt: new Date(cursor) },
         skip: 1,
       }),
-      include: {
-        user: {
-          select: { id: true, username: true, avatarUrl: true },
-        },
-      },
+      select: videoFields,
     });
 
     let nextCursor = null;
@@ -46,7 +33,7 @@ const getHomeFeed = async (req, res) => {
     }
 
     res.json({
-      videos: videos.map(serializeVideo),
+      videos: videos.map(videoCard),
       nextCursor,
     });
   } catch (err) {
@@ -60,7 +47,7 @@ const getTrendingFeed = async (req, res) => {
     const videos = await getTrendingVideos();
 
     res.json({
-      videos: videos.map(serializeVideo),
+      videos: await discoverableCards(videos),
     });
   } catch (err) {
     console.error("Trending feed error:", err);
@@ -73,7 +60,7 @@ const getHybridHomeFeed = async (req, res) => {
     const userId = req.user.id;
     const videos = await getHybridFeed(userId);
 
-    res.json({ videos });
+    res.json({ videos: await discoverableCards(videos) });
   } catch (err) {
     console.error("Hybrid feed error:", err);
     res.status(500).json({ message: "Failed to load hybrid feed" });
@@ -117,7 +104,6 @@ const clearAllHistory = async (req, res) => {
 const getWatchHistory = async (req, res) => {
   try {
     const userId = req.user.id;
-    const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
 
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 10;
@@ -126,10 +112,7 @@ const getWatchHistory = async (req, res) => {
     const historyEntries = await prisma.watchHistory.findMany({
       where: {
         userId,
-        video: {
-          status: "READY",
-          visibility: "PUBLIC",
-        },
+        video: discoverableVideos(),
       },
       orderBy: {
         watchedAt: "desc",
@@ -137,30 +120,13 @@ const getWatchHistory = async (req, res) => {
       skip,
       take: limit,
       include: {
-        video: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                username: true,
-                displayName: true,
-                avatarUrl: true,
-              },
-            },
-          },
-        },
+        video: { select: videoFields },
       },
     });
 
     const formatted = historyEntries.map((entry) => ({
       ...entry,
-      video: entry.video
-        ? {
-            ...entry.video,
-            thumbnailUrl: getPublicStorageUrl(processedBucket, entry.video.thumbnailUrl),
-            views: Number(entry.video.views),
-          }
-        : null,
+      video: entry.video ? videoCard(entry.video) : null,
     }));
 
     return res.json({

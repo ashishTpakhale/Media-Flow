@@ -16,8 +16,10 @@ function score(video, weights) {
 const getHybridFeed = async (userId) => {
   const cacheKey = `hybrid:${userId}`;
 
-  const cached = await redis.get(cacheKey);
-  if (cached) return JSON.parse(cached);
+  try {
+    const cached = await redis.get(cacheKey);
+    if (cached) return JSON.parse(cached);
+  } catch {}
 
   const [trending, personal, collab] = await Promise.all([
     getTrendingVideos(),
@@ -57,7 +59,9 @@ const getHybridFeed = async (userId) => {
     .sort((a, b) => b.finalScore - a.finalScore)
     .slice(0, 20);
 
-  await redis.setex(cacheKey, CACHE_TTL, JSON.stringify(ranked));
+  try {
+    await redis.setex(cacheKey, CACHE_TTL, JSON.stringify(ranked.map((video) => video.id)));
+  } catch {}
 
   return ranked;
 };

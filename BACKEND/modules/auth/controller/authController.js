@@ -2,6 +2,8 @@ const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const prisma = require("../../../prisma/client"); 
 const { getPublicStorageUrl } = require("../../../config/storageUrl");
+const { discoverableVideos } = require("../../video/videoAccess");
+const { ownerVideo, videoCard } = require("../../video/videoPresentation");
 
 
 const registerUser = async (req, res) => {
@@ -227,15 +229,10 @@ const getMyUploadedVideos = async (req, res) => {
       },
     });
 
-    const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
     return res.status(200).json({
       success: true,
       count: videos.length,
-      videos: videos.map((v) => ({
-        ...v,
-        thumbnailUrl: getPublicStorageUrl(processedBucket, v.thumbnailUrl),
-        views: Number(v.views),
-      })),
+      videos: videos.map(ownerVideo),
     });
   } catch (error) {
     console.error("Fetch user videos error:", error);
@@ -269,7 +266,7 @@ const getChannelDetails = async (req, res) => {
             select: {
               subscribers: true,
               videos: {
-                where: { visibility: "PUBLIC", status: "READY" },
+                where: discoverableVideos(),
               },
             },
           },
@@ -278,8 +275,7 @@ const getChannelDetails = async (req, res) => {
       prisma.video.aggregate({
         where: {
           userId: channelId,
-          visibility: "PUBLIC",
-          status: "READY",
+          ...discoverableVideos(),
         },
         _sum: {
           views: true,
@@ -288,8 +284,7 @@ const getChannelDetails = async (req, res) => {
       prisma.video.findMany({
         where: {
           userId: channelId,
-          visibility: "PUBLIC",
-          status: "READY",
+          ...discoverableVideos(),
         },
         select: {
           id: true,
@@ -333,11 +328,7 @@ const getChannelDetails = async (req, res) => {
         totalVideos,
         totalViews,
       },
-      videos: videos.map((v) => ({
-        ...v,
-        thumbnailUrl: getPublicStorageUrl(processedBucket, v.thumbnailUrl),
-        views: Number(v.views),
-      })),
+      videos: videos.map(videoCard),
       pagination: {
         page,
         limit,
