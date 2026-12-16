@@ -97,6 +97,7 @@ model Video {
   errorMessage        String?
   errorCode           String?
   processingAttempts  Int      @default(0)
+  processingGeneration Int     @default(0)
   lastProcessedAt     DateTime?
 
   @@index([userId])
@@ -413,11 +414,13 @@ enum NotificationType {
   PROCESSING_FAILED
 }
 
-// PROCESSING JOBS (Optional - can use Redis)
+// DURABLE PROCESSING AND CLEANUP
 
 model ProcessingJob {
+  // Use this ID for the queue job. Cleanup records can outlive the video.
   id          String   @id @default(uuid())
   videoId     String
+  generation  Int?     // NULL for jobs created before generation tracking.
   
   jobType     JobType
   status      JobStatus @default(PENDING)
@@ -433,16 +436,23 @@ model ProcessingJob {
   updatedAt   DateTime  @updatedAt
   startedAt   DateTime?
   completedAt DateTime?
+  dispatchedAt DateTime?
+  leaseToken   String?
+  leaseExpiresAt DateTime?
 
+  @@unique([videoId, jobType, generation])
   @@index([videoId])
   @@index([status])
   @@index([jobType])
+  @@index([jobType, status, dispatchedAt], map: "ProcessingJob_dispatch_idx")
+  @@index([status, leaseExpiresAt], map: "ProcessingJob_lease_expiry_idx")
 }
 
 enum JobType {
   VIDEO_TRANSCODE
   THUMBNAIL_GENERATE
   VIDEO_MERGE
+  VIDEO_CLEANUP
 }
 
 enum JobStatus {

@@ -153,6 +153,7 @@ test("legacy upgrade detects blockers and preserves representative application d
   assert.equal(sql(url, `SELECT "watchDuration" FROM "WatchHistory" WHERE id = 'history-kept' AND completed`), "25");
   assert.equal(sql(url, `SELECT "chunkSize" FROM "UploadSession" WHERE id = 'session'`), "2147483647");
   assert.equal(sql(url, `SELECT count(*) FROM "ProcessingJob" WHERE "videoId" = 'video'`), "2");
+  assert.equal(sql(url, `SELECT count(*) FROM "ProcessingJob" WHERE "videoId" = 'video' AND generation IS NULL`), "2");
 });
 
 test("preflight detects missing indexes before the historical October migration", { skip: skipped }, (t) => {
@@ -266,4 +267,46 @@ test("upload initialization persists a 5 GiB session and keeps chunk responses n
     videoId: "chunked", totalChunks: 2, chunkSize: 2147483648, totalSize: 4294967296,
   });
   assert.equal(oversizedPart.statusCode, 400);
+});
+
+test("processing generations are unique and cleanup work survives video deletion", { skip: skipped }, (t) => {
+  const url = createDatabase(t);
+  deploy(t, url);
+  sql(url, `
+    INSERT INTO "User" (id, email, username, "passwordHash", "updatedAt")
+      VALUES ('owner', 'owner@example.invalid', 'owner', 'fixture', now());
+    INSERT INTO "Video" (id, title, "userId", "updatedAt") VALUES ('video', 'Fixture video', 'owner', now());
+  `);
+  assert.equal(sql(url, `SELECT "processingGeneration" FROM "Video" WHERE id = 'video'`), "0");
+  sql(url, `
+    UPDATE "Video" SET "processingGeneration" = 1 WHERE id = 'video';
+    INSERT INTO "ProcessingJob" (id, "videoId", "jobType", generation, "updatedAt")
+      VALUES ('first', 'video', 'VIDEO_TRANSCODE', 1, now());
+  `);
+  const duplicate = psql(url, ["-c", `
+    INSERT INTO "ProcessingJob" (id, "videoId", "jobType", generation, "updatedAt")
+      VALUES ('duplicate', 'video', 'VIDEO_TRANSCODE', 1, now());
+  `]);
+  assert.equal(duplicate.status, 1);
+  assert.match(duplicate.stderr, /ProcessingJob_videoId_jobType_generation_key/);
+  const reserved = psql(url, ["-c", `UPDATE "ProcessingJob" SET generation = 0 WHERE id = 'first'`]);
+  assert.equal(reserved.status, 1);
+  assert.match(reserved.stderr, /ProcessingJob_generation_check/);
+
+  sql(url, `
+    UPDATE "ProcessingJob" SET "dispatchedAt" = now(), "leaseToken" = 'fixture-lease',
+      "leaseExpiresAt" = now() + interval '1 minute' WHERE id = 'first';
+    UPDATE "Video" SET "processingGeneration" = 2 WHERE id = 'video';
+    INSERT INTO "ProcessingJob" (id, "videoId", "jobType", generation, metadata, "updatedAt")
+      VALUES ('retry', 'video', 'VIDEO_TRANSCODE', 2, NULL, now()),
+             ('cleanup', 'video', 'VIDEO_CLEANUP', 2, '{"rawKey":"fixture-key"}', now());
+    DELETE FROM "Video" WHERE id = 'video';
+  `);
+  assert.equal(sql(url, `SELECT count(*) FROM "ProcessingJob" WHERE "videoId" = 'video'`), "3");
+  assert.equal(sql(url, `
+    SELECT metadata->>'rawKey' FROM "ProcessingJob" WHERE id = 'cleanup' AND "dispatchedAt" IS NULL
+  `), "fixture-key");
+  assert.equal(sql(url, `
+    SELECT "leaseToken" FROM "ProcessingJob" WHERE id = 'first' AND "leaseExpiresAt" > now()
+  `), "fixture-lease");
 });
