@@ -56,6 +56,9 @@ function uploadMetadata(body) {
     throw new UploadError(400, "Supply a safe filename without paths or control characters");
   }
   const extension = suppliedName?.trim().match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase();
+  if (body.mimeType != null && typeof body.mimeType !== "string") {
+    throw new UploadError(400, "Invalid declared media type");
+  }
   const declared = mimeHeader(body.mimeType);
   const mime = declared && declared !== "application/octet-stream" ? declared : mimeFromExtension[extension];
   const type = Object.hasOwn(types, mime) && types[mime];
@@ -81,7 +84,7 @@ function uploadPlan(video) {
   const type = Object.hasOwn(types, mime) && types[mime];
   const bytes = Number(session.totalSize);
   if (!type || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_UPLOAD_BYTES
-    || String(bytes) !== video.fileSize) {
+    || typeof video.fileSize !== "string" || !/^\d+$/.test(video.fileSize) || Number(video.fileSize) !== bytes) {
     throw new UploadError(409, "Upload metadata is inconsistent. Start a new upload");
   }
   const canonical = originalKey(video.id, session.id, type);
@@ -150,7 +153,11 @@ async function verifyVideoFile(file, type) {
       ...(type.demuxer === "mov" ? ["-enable_drefs", "0"] : []),
       "-select_streams", "V:0", "-threads", "1", "-read_intervals", "%+#128",
       "-show_frames", "-show_entries", "frame=width,height", "-of", "json", file,
-    ], { timeout: 15_000, maxBuffer: 32 * 1024, windowsHide: true });
+    ], {
+      timeout: 15_000, maxBuffer: 32 * 1024, windowsHide: true,
+      cwd: path.dirname(file),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR },
+    });
     const { frames } = JSON.parse(stdout);
     if (!frames?.some((frame) => frame.width > 0 && frame.height > 0)) throw new Error("Missing decodable video frame");
   } catch (error) {

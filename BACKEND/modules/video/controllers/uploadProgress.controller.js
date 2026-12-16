@@ -1,51 +1,32 @@
-const { PrismaClient } = require("@prisma/client");
+const prisma = require("../../../lib/prisma");
 const { emitVideoUpdate } = require("../../../websocket");
+const { UPLOAD_SESSION_MS } = require("../uploadPolicy");
 
-const prisma = new PrismaClient();
+async function updateUploadProgress(req, res) {
+  const { videoId } = req.params;
+  const userId = req.user.id;
+  const { progress } = req.body || {};
+  if (typeof progress !== "number" || !Number.isFinite(progress) || progress < 0 || progress > 100) {
+    return res.status(400).json({ message: "Invalid progress value" });
+  }
 
-const updateUploadProgress = async (req, res) => {
   try {
-    const { videoId } = req.params;
-    const { progress } = req.body;
-    const userId = req.user.id;
-
-    if (progress < 0 || progress > 100) {
-      return res.status(400).json({ message: "Invalid progress value" });
-    }
-
-    const video = await prisma.video.findUnique({
-      where: { id: videoId },
-      select: { userId: true, status: true },
+    const uploadProgress = Math.min(99, Math.floor(progress));
+    const result = await prisma.video.updateMany({
+      where: { id: videoId, userId, status: "UPLOADING", uploadProgress: { lt: uploadProgress },
+        uploadSession: { is: {
+          status: "IN_PROGRESS", totalChunks: 1, createdAt: { gt: new Date(Date.now() - UPLOAD_SESSION_MS) },
+        } } },
+      data: { uploadProgress },
     });
-
-    if (!video) {
+    if (result.count) emitVideoUpdate(userId, videoId, { uploadProgress, status: "UPLOADING" });
+    else if (!await prisma.video.findFirst({ where: { id: videoId, userId }, select: { id: true } })) {
       return res.status(404).json({ message: "Video not found" });
     }
-
-    if (video.userId !== userId) {
-      return res.status(403).json({ message: "Unauthorized" });
-    }
-
-    if (video.status !== "UPLOADING") {
-      return res.json({ message: "Upload already completed" });
-    }
-
-    await prisma.video.update({
-      where: { id: videoId },
-      data: { uploadProgress: Math.floor(progress) },
-    });
-
-    // Emit real-time progress update
-    emitVideoUpdate(userId, videoId, {
-      uploadProgress: Math.floor(progress),
-      status: "UPLOADING",
-    });
-
-    res.json({ success: true });
-  } catch (err) {
-    console.error("Progress update error:", err);
-    res.status(500).json({ message: "Progress update failed" });
+    return res.json({ success: true });
+  } catch {
+    return res.status(503).json({ message: "Could not update upload progress" });
   }
-};
+}
 
 module.exports = { updateUploadProgress };

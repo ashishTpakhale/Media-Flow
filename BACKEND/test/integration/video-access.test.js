@@ -3,6 +3,7 @@ const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { once } = require("node:events");
 const fs = require("node:fs");
+const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
@@ -10,7 +11,8 @@ const { test } = require("node:test");
 const jwt = require("jsonwebtoken");
 const Redis = require("ioredis");
 const { PrismaClient } = require("@prisma/client");
-const { S3Client, PutObjectCommand, DeleteObjectCommand } = require("@aws-sdk/client-s3");
+const { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
+const { Queue } = require("bullmq");
 
 const { MEDIAFLOW_TEST_POSTGRES_URL, MEDIAFLOW_TEST_REDIS_URL, MEDIAFLOW_TEST_S3_ENDPOINT,
   MEDIAFLOW_TEST_S3_ACCESS_KEY, MEDIAFLOW_TEST_S3_SECRET_KEY } = process.env;
@@ -37,7 +39,7 @@ async function startApi(t, env) {
   const proc = spawn(process.execPath, [path.resolve(__dirname, "../../server.js")], {
     cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     env: { ...env, PORT: String(port), BACKEND_URL: origin, CLIENT_URL: origin,
-      NODE_ENV: "test", SystemRoot: process.env.SystemRoot },
+      NODE_ENV: "test", SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
   });
   const closed = once(proc, "close");
   let logs = "";
@@ -61,7 +63,7 @@ async function startApi(t, env) {
   assert.fail("Fixture API did not start: " + logs);
 }
 
-async function fixtures(t) {
+async function fixtures(t, apiStorage) {
   const database = loopback(MEDIAFLOW_TEST_POSTGRES_URL, ["postgresql:", "postgres:"]);
   const redisUrl = loopback(MEDIAFLOW_TEST_REDIS_URL, ["redis:"]);
   const endpoint = loopback(MEDIAFLOW_TEST_S3_ENDPOINT, ["http:", "https:"]);
@@ -71,6 +73,8 @@ async function fixtures(t) {
   const db = new PrismaClient({ datasourceUrl: database });
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
   redis.on("error", () => {});
+  const queue = new Queue("video-processing", { connection: redis });
+  queue.on("error", () => {});
   const s3 = new S3Client({
     endpoint, region: "us-east-1", forcePathStyle: true, maxAttempts: 1,
     credentials: { accessKeyId: MEDIAFLOW_TEST_S3_ACCESS_KEY, secretAccessKey: MEDIAFLOW_TEST_S3_SECRET_KEY },
@@ -87,9 +91,11 @@ async function fixtures(t) {
       try {
         await db.video.deleteMany({ where: { id: { in: videoIds } } });
         await db.user.deleteMany({ where: { id: { in: [owner, other] } } });
+        await Promise.all(videoIds.map((id) => queue.remove(id)));
         if (redisKeys.length) await redis.del(...redisKeys);
       } finally {
         await db.$disconnect();
+        await queue.close();
         redis.disconnect();
         s3.destroy();
       }
@@ -103,7 +109,8 @@ async function fixtures(t) {
   }
   const origin = await startApi(t, {
     DATABASE_URL: database, REDIS_URL: redisUrl, JWT_SECRET: secret,
-    S3_ENDPOINT: endpoint, S3_REGION: "us-east-1",
+    S3_ENDPOINT: apiStorage ? loopback(apiStorage, ["http:", "https:"]) : endpoint, S3_REGION: "us-east-1",
+    FFPROBE_PATH: process.env.MEDIAFLOW_TEST_FFPROBE_PATH,
     S3_ACCESS_KEY: MEDIAFLOW_TEST_S3_ACCESS_KEY, S3_SECRET_KEY: MEDIAFLOW_TEST_S3_SECRET_KEY,
     S3_PROCESSED_BUCKET: processed, S3_RAW_BUCKET: raw,
   });
@@ -123,6 +130,14 @@ async function fixtures(t) {
     await s3.send(new PutObjectCommand({ Bucket, Key, Body, ContentType }));
   }
 
+  async function trackUpload(id) {
+    videoIds.push(id);
+    const row = await db.video.findUniqueOrThrow({ where: { id }, include: { uploadSession: true } });
+    objects.push({ Bucket: raw, Key: row.originalFileUrl });
+    if (row.uploadSession.tempPath) objects.push({ Bucket: raw, Key: row.uploadSession.tempPath });
+    return row;
+  }
+
   async function request(route, viewer, options = {}) {
     const url = new URL(route, origin);
     assert.equal(url.origin, origin, "The API must serve its own media URLs");
@@ -139,7 +154,8 @@ async function fixtures(t) {
     await redis.set(key, JSON.stringify(value));
   }
 
-  return { db, addVideo, object, request, cache, owner, other, origin, raw, processed, endpoint };
+  return { db, addVideo, object, request, cache, owner, other, origin, raw, processed, endpoint,
+    auth, trackUpload, s3, queue };
 }
 
 const options = { skip: enabled ? false : "Use disposable loopback database, Redis and S3 fixtures", timeout: 60_000 };
@@ -296,4 +312,189 @@ test("live visibility and schedules override stale discovery cache entries", opt
   const studio = await f.request("/api/my-videos", f.owner);
   assert.equal(studio.status, 200);
   assert.ok(studio.body.includes(changed.id) && !studio.body.includes("originalFileUrl"));
+});
+
+const json = (body, method = "POST") => ({
+  method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+const mediaFixture = process.env.MEDIAFLOW_TEST_VIDEO_FILE;
+const uploadOptions = {
+  ...options,
+  skip: options.skip || (!mediaFixture && "Supply MEDIAFLOW_TEST_VIDEO_FILE with a short disposable MP4"),
+};
+
+function uploadInfo(bytes, overrides = {}) {
+  return { title: "Upload fixture", originalName: "fixture.mp4", mimeType: "video/mp4", fileSize: bytes, ...overrides };
+}
+
+async function initialize(f, info) {
+  const result = await f.request("/api/videos/upload/init", f.owner, json(info));
+  assert.equal(result.status, 200, result.body);
+  const upload = JSON.parse(result.body);
+  const row = await f.trackUpload(upload.videoId);
+  return { ...upload, row };
+}
+
+test("single-file metadata is bounded and the unfinished HTTP chunk API is disabled", options, async (t) => {
+  const f = await fixtures(t);
+  const init = "/api/videos/upload/init";
+  for (const [info, status] of [
+    [uploadInfo(0), 400],
+    [uploadInfo(1.2), 400],
+    [uploadInfo("1e6"), 400],
+    [uploadInfo(5 * 1024 ** 3 + 1), 413],
+    [uploadInfo(100, { originalName: "../video.mp4" }), 400],
+    [uploadInfo(100, { originalName: "wrong.webm" }), 415],
+    [uploadInfo(100, { thumbnailUrl: "https://example.invalid/thumbnail.png" }), 400],
+  ]) {
+    assert.equal((await f.request(init, f.owner, json(info))).status, status);
+  }
+  for (const route of ["chunk-init", "chunk-url", "chunk-complete"]) {
+    assert.equal((await f.request("/api/videos/upload/" + route, f.owner, json({}))).status, 410);
+  }
+  const max = await initialize(f, uploadInfo(5 * 1024 ** 3, { originalName: undefined }));
+  assert.equal(max.row.uploadSession.totalSize, BigInt(5 * 1024 ** 3));
+  assert.equal(max.row.originalName, "video.mp4");
+  const location = new URL(max.uploadUrl);
+  assert.ok(location.pathname.endsWith(max.row.uploadSession.tempPath));
+  assert.match(location.searchParams.get("X-Amz-SignedHeaders"), /content-length;content-type;host/);
+  assert.equal(max.s3Key, max.row.uploadSession.tempPath);
+  assert.notEqual(max.row.originalFileUrl, max.row.uploadSession.tempPath);
+});
+
+test("direct upload and parallel completion seal one immutable processing input", uploadOptions, async (t) => {
+  const f = await fixtures(t);
+  const body = fs.readFileSync(mediaFixture);
+  const upload = await initialize(f, uploadInfo(body.length));
+  const complete = "/api/videos/upload/complete";
+  const put = (bytes, headers = upload.uploadHeaders) => fetch(upload.uploadUrl, { method: "PUT", headers, body: bytes, redirect: "error" });
+  const premature = await f.request(complete, f.owner, json({ videoId: upload.videoId }));
+  assert.equal(premature.status, 409, premature.body);
+  for (const [bytes, headers] of [[body.subarray(0, body.length - 1), upload.uploadHeaders], [body, { "Content-Type": "video/webm" }]]) {
+    const wrong = await put(bytes, headers);
+    assert.equal(wrong.status, 403, await wrong.text());
+  }
+  const first = await put(body);
+  assert.equal(first.status, 200, await first.text());
+  assert.equal((await f.request(complete, f.other, json({ videoId: upload.videoId }))).status, 404);
+  const results = await Promise.all(Array.from({ length: 3 }, () => f.request(complete, f.owner, json({ videoId: upload.videoId }))));
+  for (const result of results) {
+    assert.equal(result.status, 200, result.body);
+    assert.equal(JSON.parse(result.body).status, "PROCESSING");
+  }
+
+  const video = await f.db.video.findUniqueOrThrow({ where: { id: upload.videoId }, include: { uploadSession: true } });
+  assert.equal(video.visibility, "PRIVATE");
+  assert.equal(video.status, "PROCESSING");
+  assert.equal(video.uploadSession.status, "COMPLETED");
+  assert.equal(video.uploadSession.uploadedBytes, BigInt(body.length));
+  assert.equal(video.originalFileUrl, upload.row.originalFileUrl);
+  const job = await f.queue.getJob(video.id);
+  assert.equal(job.data.s3Key, video.originalFileUrl);
+  const waiting = await f.queue.getWaiting();
+  assert.equal(waiting.filter((job) => job.id === video.id).length, 1);
+
+  // A still-valid upload URL can write only to staging, never the verified worker key.
+  const replay = await put(Buffer.alloc(body.length, 2));
+  assert.equal(replay.status, 200, await replay.text());
+  const saved = await f.s3.send(new GetObjectCommand({ Bucket: f.raw, Key: job.data.s3Key }));
+  assert.deepEqual(Buffer.from(await saved.Body.transformToByteArray()), body);
+  assert.equal((await f.request(complete, f.owner, json({ videoId: upload.videoId }))).status, 200);
+  assert.equal((await f.request("/api/videos/upload/direct-file/" + video.id, f.owner, {
+    method: "PUT", headers: upload.uploadHeaders, body,
+  })).status, 409);
+});
+
+test("fallback rejects invalid bytes and interrupted uploads before accepting a valid retry", uploadOptions, async (t) => {
+  const f = await fixtures(t);
+  const body = fs.readFileSync(mediaFixture);
+  const upload = await initialize(f, uploadInfo(body.length));
+  const route = "/api/videos/upload/direct-file/" + upload.videoId;
+  const options = { method: "PUT", headers: upload.uploadHeaders };
+  assert.equal((await f.request(route, f.other, { ...options, body })).status, 404);
+  assert.equal((await f.request(route, f.owner, { ...options, body: Buffer.alloc(body.length + 1) })).status, 413);
+  assert.equal((await f.request(route, f.owner, { ...options, body: body.subarray(0, body.length - 1) })).status, 422);
+  assert.equal((await f.request(route, f.owner, { ...options, body: Buffer.alloc(body.length) })).status, 422);
+  const invalidStorage = await fetch(upload.uploadUrl, { ...options, body: Buffer.alloc(body.length) });
+  assert.equal(invalidStorage.status, 200, await invalidStorage.text());
+  const invalidFinish = await f.request("/api/videos/upload/complete", f.owner, json({ videoId: upload.videoId }));
+  assert.equal(invalidFinish.status, 422, invalidFinish.body);
+  await new Promise((resolve) => {
+    const partial = http.request(f.origin + route, {
+      method: "PUT", headers: { ...upload.uploadHeaders, Authorization: f.auth(f.owner) },
+    });
+    partial.once("error", resolve);
+    partial.once("close", resolve);
+    partial.write(body.subarray(0, 20));
+    setTimeout(() => partial.destroy(), 75);
+  });
+  const beforeRetry = await f.s3.send(new GetObjectCommand({ Bucket: f.raw, Key: upload.s3Key }));
+  assert.deepEqual(Buffer.from(await beforeRetry.Body.transformToByteArray()), Buffer.alloc(body.length),
+    "An interrupted fallback upload must leave the existing staging object intact");
+
+  const retry = await f.request(route, f.owner, { ...options, body });
+  assert.equal(retry.status, 200, retry.body);
+  const result = await f.request("/api/videos/upload/complete", f.owner, json({ videoId: upload.videoId }));
+  assert.equal(result.status, 200, result.body);
+  assert.equal((await f.queue.getJob(upload.videoId)).data.s3Key, upload.row.originalFileUrl);
+});
+
+test("a storage outage leaves the upload state retryable", options, async (t) => {
+  const f = await fixtures(t, "http://127.0.0.1:1");
+  const upload = await initialize(f, uploadInfo(64));
+  const response = await f.request("/api/videos/upload/complete", f.owner, json({ videoId: upload.videoId }));
+  assert.equal(response.status, 503, response.body);
+  const state = await f.db.video.findUniqueOrThrow({ where: { id: upload.videoId }, include: { uploadSession: true } });
+  assert.equal(state.status, "UPLOADING");
+  assert.equal(state.uploadSession.status, "IN_PROGRESS");
+  assert.equal(await f.queue.getJob(upload.videoId), undefined);
+});
+
+test("expired and cancelled sessions cannot write or complete and progress stays monotonic", uploadOptions, async (t) => {
+  const f = await fixtures(t);
+  const body = fs.readFileSync(mediaFixture);
+  const complete = "/api/videos/upload/complete";
+  const expiry = await initialize(f, uploadInfo(body.length));
+  await f.db.uploadSession.update({
+    where: { videoId: expiry.videoId }, data: { createdAt: new Date(Date.now() - 25 * 3600_000) },
+  });
+  const fallback = (upload) => f.request("/api/videos/upload/direct-file/" + upload.videoId, f.owner, {
+    method: "PUT", headers: upload.uploadHeaders, body,
+  });
+  assert.equal((await fallback(expiry)).status, 409);
+  assert.equal((await f.request(complete, f.owner, json({ videoId: expiry.videoId }))).status, 409);
+  assert.equal(await f.queue.getJob(expiry.videoId), undefined);
+
+  const active = await initialize(f, uploadInfo(body.length));
+  const progress = "/api/videos/upload/progress/" + active.videoId;
+  assert.equal((await f.request(progress, f.other, json({ progress: 100 }, "PUT"))).status, 404);
+  assert.equal((await f.request(progress, f.owner, json({ progress: "70" }, "PUT"))).status, 400);
+  await Promise.all([10, 80, 100, 51].map((value) => f.request(progress, f.owner, json({ progress: value }, "PUT"))));
+  assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: active.videoId } })).uploadProgress, 99);
+  assert.equal((await fallback(active)).status, 200);
+  const cancelled = await f.request("/api/videos/" + active.videoId + "/cancel", f.owner, json({}));
+  assert.equal(cancelled.status, 200, cancelled.body);
+  assert.equal((await fallback(active)).status, 409);
+  assert.equal((await f.request(complete, f.owner, json({ videoId: active.videoId }))).status, 409);
+  const row = await f.db.video.findUniqueOrThrow({ where: { id: active.videoId }, include: { uploadSession: true } });
+  assert.equal(row.status, "CANCELLED");
+  assert.equal(row.uploadSession.status, "CANCELLED");
+  assert.equal(await f.queue.getJob(active.videoId), undefined);
+});
+
+test("an outstanding legacy single-file session is promoted to a separate processing key", uploadOptions, async (t) => {
+  const f = await fixtures(t);
+  const body = fs.readFileSync(mediaFixture);
+  const legacy = await f.addVideo("UNLISTED", {
+    status: "UPLOADING", mimeType: "video/mp4", fileSize: String(body.length),
+    uploadSession: { create: { totalChunks: 1, chunkSize: BigInt(body.length), totalSize: BigInt(body.length) } },
+  });
+  await f.object(f.raw, legacy.originalFileUrl, body, "video/mp4");
+  const result = await f.request("/api/videos/upload/complete", f.owner, json({ videoId: legacy.id }));
+  assert.equal(result.status, 200, result.body);
+  const promoted = await f.trackUpload(legacy.id);
+  assert.notEqual(promoted.originalFileUrl, legacy.originalFileUrl);
+  assert.equal(promoted.visibility, "UNLISTED");
+  const job = await f.queue.getJob(legacy.id);
+  assert.equal(job.data.s3Key, promoted.originalFileUrl);
 });

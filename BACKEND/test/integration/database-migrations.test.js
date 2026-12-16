@@ -256,7 +256,7 @@ test("upload initialization persists a 5 GiB session and keeps chunk responses n
     title: "Oversized file fixture", originalName: "fixture.mp4",
     mimeType: "video/mp4", fileSize: String(Number(maxBytes) + 1),
   });
-  assert.equal(oversized.statusCode, 400);
+  assert.equal(oversized.statusCode, 413);
 
   const chunkSession = await request(initChunkSession, {
     videoId: "chunked", totalChunks: 2, chunkSize: 5 * 1024 ** 2, totalSize: 10 * 1024 ** 2,

@@ -20,7 +20,19 @@ const { getAutoplayNext } = require("../../recommendation/controller/autoplay.co
 const likeRoutes = require("../../likes/routes/videoLike.routes");
 const commentRoutes = require("../../comment/routes/comment.routes");
 const multer = require("multer");
-const upload = multer({ storage: multer.memoryStorage() });
+const { MAX_THUMBNAIL_BYTES } = require("../uploadPolicy");
+const thumbnail = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_THUMBNAIL_BYTES, files: 1, fields: 8, parts: 10, fieldSize: 16 * 1024 },
+}).single("thumbnail");
+
+function readUploadFields(req, res, next) {
+  thumbnail(req, res, (error) => {
+    if (!error) return next();
+    if (error.code === "LIMIT_FILE_SIZE") return res.status(413).json({ message: "Thumbnail exceeds the 5 MiB limit" });
+    return res.status(400).json({ message: "Invalid multipart upload metadata" });
+  });
+}
 
 const router = express.Router();
 router.use(noStore);
@@ -29,23 +41,16 @@ const canView = requireVideoAccess();
 // Register the static liked-videos route before the parameterized video route.
 router.use(likeRoutes);
 
-const {
-  initChunkSession,
-  getChunkUploadUrl,
-  recordChunkUploaded,
-} = require("../controllers/chunkUpload.controller");
 const { directUploadFile } = require("../controllers/directUpload.controller");
 
 // Upload endpoints
-router.post("/upload/init", authMiddleware, upload.single("thumbnail"), createUpload);
+router.post("/upload/init", authMiddleware, readUploadFields, createUpload);
 router.post("/upload/complete", authMiddleware, completeUpload);
 router.put("/upload/progress/:videoId", authMiddleware, updateUploadProgress);
 router.put("/upload/direct-file/:videoId", authMiddleware, directUploadFile);
 
-// Chunked Upload endpoints (supports UploadSession & UploadChunk schema)
-router.post("/upload/chunk-init", authMiddleware, initChunkSession);
-router.post("/upload/chunk-url", authMiddleware, getChunkUploadUrl);
-router.post("/upload/chunk-complete", authMiddleware, recordChunkUploaded);
+router.post(["/upload/chunk-init", "/upload/chunk-url", "/upload/chunk-complete"], authMiddleware,
+  (req, res) => res.status(410).json({ message: "Chunked uploads are disabled. Use single-file upload." }));
 
 // Video endpoints
 router.get("/stream/:id", optionalAuth, getStreamUrl);

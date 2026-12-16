@@ -1,220 +1,89 @@
-const { PrismaClient } = require("@prisma/client");
-const { S3Client, PutObjectCommand } = require("@aws-sdk/client-s3");
+const { randomUUID } = require("node:crypto");
+const { DeleteObjectCommand, PutObjectCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
-const { v4: uuid } = require("uuid");
+const prisma = require("../../../lib/prisma");
 const { s3 } = require("../../../config/s3");
-const axios = require("axios");
+const {
+  stagingKey, originalKey, uploadMetadata, mimeHeader, UploadError,
+  MAX_THUMBNAIL_BYTES, UPLOAD_URL_SECONDS,
+} = require("../uploadPolicy");
 
-const prisma = new PrismaClient();
-
-
-const createUpload = async (req, res) => {
-  try {
-    // 1. Check if user is authenticated
-    if (!req.user || !req.user.id) {
-      console.error(" No user found in request");
-      return res.status(401).json({ 
-        message: "Unauthorized - No user found",
-        error: "AUTH_ERROR" 
-      });
-    }
-
-    const userId = req.user.id;
-    const { title, description, fileSize, mimeType, originalName } = req.body;
-
-    console.log(" Upload init request:", {
-      userId,
-      title,
-      fileSize,
-      mimeType,
-      originalName
-    });
-
-    // 2. Validate required fields
-    if (!title || !fileSize || !mimeType) {
-      console.error(" Missing required fields");
-      return res.status(400).json({ 
-        message: "Missing required fields",
-        required: ["title", "fileSize", "mimeType"],
-        received: { title, fileSize, mimeType }
-      });
-    }
-
-    // 3. Validate file size (optional: add max size check)
-    const MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024; // 5GB
-    if (fileSize > MAX_FILE_SIZE) {
-      return res.status(400).json({ 
-        message: "File too large",
-        maxSize: "5GB",
-        receivedSize: `${(fileSize / 1024 / 1024 / 1024).toFixed(2)}GB`
-      });
-    }
-
-    // 4. Check environment variables
-    if (!process.env.S3_ENDPOINT || !process.env.S3_RAW_BUCKET) {
-      console.error(" Missing S3 environment variables");
-      return res.status(500).json({ 
-        message: "Server configuration error - S3 not configured",
-        error: "CONFIG_ERROR"
-      });
-    }
-
-    const videoId = uuid();
-const { validateSafeUrl } = require("../../../lib/ssrfValidator");
-
-    let finalThumbnailUrl = null;
-
-    try {
-      // CASE 1 — thumbnail sent as file (multipart)
-      if (req.file) {
-        const thumbKey = `thumbnails/${videoId}.jpg`;
-
-        await s3.send(
-          new PutObjectCommand({
-            Bucket: process.env.S3_PROCESSED_BUCKET,
-            Key: thumbKey,
-            Body: req.file.buffer,
-            ContentType: req.file.mimetype,
-          })
-        );
-
-        const { getPublicStorageUrl } = require("../../../config/storageUrl");
-        finalThumbnailUrl = getPublicStorageUrl(process.env.S3_PROCESSED_BUCKET, thumbKey);
-      }
-      // CASE 2 — thumbnail as base64
-      else if (req.body.thumbnailBase64) {
-        const base64Data = req.body.thumbnailBase64.split(",")[1];
-        const buffer = Buffer.from(base64Data, "base64");
-        const thumbKey = `thumbnails/${videoId}.jpg`;
-
-        await s3.send(
-          new PutObjectCommand({
-            Bucket: process.env.S3_PROCESSED_BUCKET,
-            Key: thumbKey,
-            Body: buffer,
-            ContentType: "image/jpeg",
-          })
-        );
-
-        const { getPublicStorageUrl } = require("../../../config/storageUrl");
-        finalThumbnailUrl = getPublicStorageUrl(process.env.S3_PROCESSED_BUCKET, thumbKey);
-      }
-      // CASE 3 — thumbnail from URL (with SSRF protection)
-      else if (req.body.thumbnailUrl) {
-        await validateSafeUrl(req.body.thumbnailUrl);
-
-        const response = await axios.get(req.body.thumbnailUrl, {
-          responseType: "arraybuffer",
-          timeout: 5000,
-          maxContentLength: 5 * 1024 * 1024, // 5MB limit
-          maxRedirects: 3,
-        });
-
-        const thumbKey = `thumbnails/${videoId}.jpg`;
-
-        await s3.send(
-          new PutObjectCommand({
-            Bucket: process.env.S3_PROCESSED_BUCKET,
-            Key: thumbKey,
-            Body: response.data,
-            ContentType: response.headers["content-type"] || "image/jpeg",
-          })
-        );
-
-        const { getPublicStorageUrl } = require("../../../config/storageUrl");
-        finalThumbnailUrl = getPublicStorageUrl(process.env.S3_PROCESSED_BUCKET, thumbKey);
-      }
-    } catch (err) {
-      console.error("Thumbnail upload failed / validation error:", err.message);
-      if (err.message.includes("forbidden") || err.message.includes("restricted") || err.message.includes("Invalid URL")) {
-        return res.status(400).json({
-          message: `Invalid thumbnail URL: ${err.message}`,
-          error: "SSRF_VALIDATION_ERROR",
-        });
-      }
-    }
-
-    const s3Key = `raw/${videoId}/${originalName || "video.mp4"}`;
-
-    console.log(" Creating video record:", { videoId, s3Key });
-
-    // 5. Create video record and upload session in database
-    try {
-      await prisma.video.create({
-        data: {
-          id: videoId,
-          title: title,
-          description: description,
-          userId: userId,
-          status: "UPLOADING",
-          originalFileUrl: `raw/${videoId}/${originalName}`,
-          fileSize: fileSize ? String(fileSize) : null,
-          mimeType: mimeType,
-          originalName: originalName,
-          uploadProgress: 0,
-          thumbnailUrl: finalThumbnailUrl,
-          uploadSession: {
-            create: {
-              totalChunks: 1,
-              uploadedChunks: 0,
-              chunkSize: Number(fileSize) || 0,
-              totalSize: BigInt(fileSize || 0),
-              status: "IN_PROGRESS",
-            },
-          },
-        },
-      });
-      console.log(" Video record & upload session created");
-    } catch (dbError) {
-      console.error(" Database error:", dbError);
-      return res.status(500).json({ 
-        message: "Database error",
-        error: "DB_ERROR",
-        details: dbError.message 
-      });
-    }
-
-    // 6. Generate presigned URL
-    try {
-      const command = new PutObjectCommand({
-        Bucket: process.env.S3_RAW_BUCKET,
-        Key: s3Key,
-        ContentType: mimeType,
-          // ContentLength: fileSize,
-      });
-
-      const uploadUrl = await getSignedUrl(s3, command, {
-        expiresIn: 3600, // 1 hour
-      });
-
-      console.log("Presigned URL generated");
-
-      res.json({ 
-        videoId, 
-        uploadUrl,
-        s3Key,
-      });
-    } catch (s3Error) {
-      console.error("S3 error:", s3Error);
-      
-      // Cleanup: delete video record if presigned URL fails
-      await prisma.video.delete({ where: { id: videoId } });
-      
-      return res.status(500).json({ 
-        message: "S3 configuration error",
-        error: "S3_ERROR",
-        details: s3Error.message 
-      });
-    }
-
-  } catch (err) {
-    console.error("Upload init failed:", err);
-    res.status(500).json({ 
-      message: "Upload init failed",
-      error: err.message,
-      stack: process.env.NODE_ENV === "development" ? err.stack : undefined
-    });
+function thumbnailInput(req) {
+  if (req.body?.thumbnailUrl !== undefined) {
+    throw new UploadError(400, "Remote thumbnail URLs are disabled. Upload an image instead");
   }
-};
+
+  let file = req.file;
+  if (!file && req.body?.thumbnailBase64 !== undefined) {
+    const data = req.body.thumbnailBase64;
+    if (typeof data !== "string" || data.length > Math.ceil(MAX_THUMBNAIL_BYTES / 3) * 4 + 64) {
+      throw new UploadError(413, "Thumbnail exceeds the 5 MiB limit");
+    }
+    const match = /^data:(image\/(?:jpeg|png|gif|webp));base64,([a-z0-9+/]+={0,2})$/i.exec(data);
+    if (!match || match[2].length % 4 !== 0) throw new UploadError(415, "Invalid thumbnail data");
+    file = { buffer: Buffer.from(match[2], "base64"), mimetype: match[1] };
+  }
+  if (!file) return null;
+
+  const { buffer } = file;
+  if (buffer.length > MAX_THUMBNAIL_BYTES) throw new UploadError(413, "Thumbnail exceeds the 5 MiB limit");
+  const type = mimeHeader(file.mimetype);
+  const supported =
+    (type === "image/jpeg" && buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])))
+    || (type === "image/png" && buffer.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")))
+    || (type === "image/gif" && ["GIF87a", "GIF89a"].includes(buffer.toString("ascii", 0, 6)))
+    || (type === "image/webp" && buffer.toString("ascii", 0, 4) === "RIFF"
+      && buffer.toString("ascii", 8, 12) === "WEBP");
+  if (!supported) throw new UploadError(415, "Thumbnail must be a JPEG, PNG, GIF or WebP image");
+  return { buffer, type };
+}
+
+async function createUpload(req, res) {
+  let storedThumbnail;
+  try {
+    const { title, description, originalName, mime, bytes, type } = uploadMetadata(req.body || {});
+    const image = thumbnailInput(req);
+    const rawBucket = process.env.S3_RAW_BUCKET;
+    const imageBucket = process.env.S3_PROCESSED_BUCKET;
+    if (!process.env.S3_ENDPOINT || !rawBucket || (image && !imageBucket)) {
+      throw new UploadError(503, "Upload storage is not configured");
+    }
+
+    const videoId = randomUUID();
+    const sessionId = randomUUID();
+    const staging = stagingKey(videoId, sessionId);
+    const s3Key = originalKey(videoId, sessionId, type);
+    const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({
+      Bucket: rawBucket, Key: staging, ContentType: mime, ContentLength: bytes,
+    }), { expiresIn: UPLOAD_URL_SECONDS, signableHeaders: new Set(["content-type", "content-length"]) });
+
+    if (image) {
+      const key = "thumbnails/" + videoId + ".jpg";
+      await s3.send(new PutObjectCommand({
+        Bucket: imageBucket, Key: key, Body: image.buffer, ContentType: image.type,
+      }), { abortSignal: AbortSignal.timeout(15_000) });
+      storedThumbnail = { Bucket: imageBucket, Key: key };
+    }
+
+    await prisma.video.create({ data: {
+      id: videoId, userId: req.user.id, title, description, originalName, mimeType: mime,
+      status: "UPLOADING", visibility: "PRIVATE", originalFileUrl: s3Key, fileSize: String(bytes),
+      thumbnailUrl: storedThumbnail?.Key ?? null,
+      uploadSession: { create: {
+        id: sessionId, tempPath: staging, totalChunks: 1,
+        chunkSize: BigInt(bytes), totalSize: BigInt(bytes), status: "IN_PROGRESS",
+      } },
+    } });
+    return res.json({ videoId, uploadUrl, s3Key: staging, uploadHeaders: { "Content-Type": mime } });
+  } catch (error) {
+    if (storedThumbnail) {
+      await s3.send(new DeleteObjectCommand(storedThumbnail), { abortSignal: AbortSignal.timeout(5_000) })
+        .catch(() => console.warn("Upload thumbnail cleanup failed"));
+    }
+    if (error instanceof UploadError) return res.status(error.status).json({ message: error.message });
+    console.warn("Upload initialization failed");
+    return res.status(503).json({ message: "Could not initialize the upload. Try again." });
+  }
+}
 
 module.exports = { createUpload };
