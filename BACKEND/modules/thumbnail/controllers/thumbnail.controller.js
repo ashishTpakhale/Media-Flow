@@ -2,6 +2,7 @@ const { PutObjectCommand, DeleteObjectCommand } = require("@aws-sdk/client-s3");
 const { s3 } = require("../../../config/s3");
 const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
+const { videoThumbnail } = require("../../video/videoPresentation");
 
 const updateThumbnail = async (req, res) => {
   try {
@@ -63,7 +64,7 @@ const updateThumbnail = async (req, res) => {
 
     res.json({
       message: "Thumbnail replaced successfully",
-      thumbnailUrl: thumbUrl,
+      thumbnailUrl: videoThumbnail({ id: videoId, thumbnailUrl: thumbUrl }),
     });
   } catch (err) {
     console.error(err);

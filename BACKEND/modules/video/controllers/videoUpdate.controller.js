@@ -1,5 +1,6 @@
 const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
+const { ownerVideo } = require("../videoPresentation");
 
 const updateVideo = async (req, res) => {
   try {
@@ -31,14 +32,22 @@ const updateVideo = async (req, res) => {
       });
     }
 
+    const normalizedVisibility = typeof visibility === "string" ? visibility.toUpperCase() : null;
+    if (visibility !== undefined && !["PUBLIC", "UNLISTED", "PRIVATE"].includes(normalizedVisibility)) {
+      return res.status(400).json({ success: false, message: "Invalid visibility" });
+    }
+    const schedule = scheduledAt ? new Date(scheduledAt) : null;
+    if (schedule && !Number.isFinite(schedule.getTime())) {
+      return res.status(400).json({ success: false, message: "Invalid publish date" });
+    }
     const updatedVideo = await prisma.video.update({
       where: { id },
       data: {
         ...(title !== undefined && { title }),
         ...(description !== undefined && { description }),
-        ...(visibility !== undefined && { visibility }),
+        ...(visibility !== undefined && { visibility: normalizedVisibility }),
         ...(scheduledAt !== undefined && {
-          scheduledAt: scheduledAt ? new Date(scheduledAt) : null
+          scheduledAt: schedule
         })
       }
     });
@@ -46,7 +55,7 @@ const updateVideo = async (req, res) => {
     return res.json({
       success: true,
       message: "Video updated successfully",
-      video: updatedVideo
+      video: ownerVideo(updatedVideo)
     });
 
   } catch (error) {

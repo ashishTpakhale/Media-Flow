@@ -353,7 +353,6 @@ endTranscode();
           data: {
             status: "READY",
             processingStage: "FINALIZE",
-            visibility: "PUBLIC",
             masterPlaylist: `videos/${videoId}/master.m3u8`,
             duration: videoDuration,
           },
