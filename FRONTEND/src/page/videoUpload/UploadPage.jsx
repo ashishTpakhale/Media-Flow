@@ -28,6 +28,7 @@ const videoIdRef = useRef(null)
   const videoRef = useRef()
   const thumbRef = useRef()
   const xhrRef = useRef()
+  const attemptRef = useRef(null)
 
   const token = localStorage.getItem("token")
 
@@ -123,8 +124,12 @@ const videoIdRef = useRef(null)
 
   /* ---------------- VIDEO SELECT ---------------- */
   const handleVideo = (file) => {
-    if (!file?.type.startsWith("video/")) {
-      setStatus("⚠️ Please select a valid video file")
+    if (!file || !/\.(mp4|m4v|mov|qt|webm|mkv|avi)$/i.test(file.name)) {
+      setStatus("Choose an MP4, MOV, WebM, MKV or AVI video")
+      return
+    }
+    if (!file.size || file.size > 5 * 1024 ** 3) {
+      setStatus("Choose a nonempty video up to 5 GiB")
       return
     }
     setVideo(file)
@@ -148,7 +153,7 @@ const videoIdRef = useRef(null)
   }
 
   /* ---------------- UPLOAD TO S3 WITH PROGRESS REPORTING ---------------- */
-  const uploadToS3 = (url, file, videoId) =>
+  const uploadToS3 = (url, file, videoId, headers) =>
     new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       xhrRef.current = xhr
@@ -196,14 +201,15 @@ const videoIdRef = useRef(null)
         console.error("❌ Network error during upload")
         reject(new Error("Network error during upload"))
       }
+      xhr.onabort = () => reject(new Error("Upload cancelled"))
       
       xhr.open("PUT", url)
-      xhr.setRequestHeader("Content-Type", file.type || "video/mp4")
+      xhr.setRequestHeader("Content-Type", headers["Content-Type"])
       xhr.send(file)
     })
 
   /* ---------------- FALLBACK BACKEND UPLOAD ---------------- */
-  const uploadToBackend = (videoId, file) =>
+  const uploadToBackend = (videoId, file, headers) =>
     new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       xhrRef.current = xhr
@@ -224,7 +230,9 @@ const videoIdRef = useRef(null)
           try {
             const parsed = JSON.parse(xhr.responseText)
             if (parsed.message) errorMsg = parsed.message
-          } catch (_) {}
+          } catch {
+            // Retain the generic status message if the proxy returns a non-JSON response.
+          }
           reject(new Error(errorMsg))
         }
       }
@@ -240,7 +248,7 @@ const videoIdRef = useRef(null)
 
       xhr.open("PUT", `${BASE_URL}/upload/direct-file/${videoId}`)
       xhr.setRequestHeader("Authorization", `Bearer ${token}`)
-      xhr.setRequestHeader("Content-Type", file.type || "video/mp4")
+      xhr.setRequestHeader("Content-Type", headers["Content-Type"])
       xhr.send(file)
     })
 
@@ -252,6 +260,9 @@ const videoIdRef = useRef(null)
       return
     }
 
+    const attempt = { cancelled: false, videoId: null }
+    attemptRef.current = attempt
+    const cancelled = () => attempt.cancelled || attemptRef.current !== attempt
     try {
       setUploading(true)
       setProgress(0)
@@ -273,7 +284,12 @@ const videoIdRef = useRef(null)
         { headers: { Authorization: `Bearer ${token}` } }
       )
 
-      const { videoId: newVideoId, uploadUrl } = init.data
+      const { videoId: newVideoId, uploadUrl, uploadHeaders = { "Content-Type": video.type || "video/mp4" } } = init.data
+      attempt.videoId = newVideoId
+      if (cancelled()) {
+        await cancelSession(newVideoId)
+        return
+      }
       setVideoId(newVideoId)
       videoIdRef.current = newVideoId
       
@@ -281,22 +297,39 @@ const videoIdRef = useRef(null)
 
       // Step 2: Upload to S3 with automatic fallback to server stream
       try {
-        await uploadToS3(uploadUrl, video, newVideoId)
-      } catch (s3Err) {
-        console.warn("Direct storage PUT failed, falling back to backend stream channel...", s3Err)
+        await uploadToS3(uploadUrl, video, newVideoId, uploadHeaders)
+      } catch {
+        if (cancelled()) return
         setStatus("Uploading via direct stream...")
-        await uploadToBackend(newVideoId, video)
+        await uploadToBackend(newVideoId, video, uploadHeaders)
       }
 
+      if (cancelled()) return
       setStatus("Finalizing upload...")
       setProgress(100)
 
       // Step 3: Complete upload
-      await axios.post(
+      const completion = () => axios.post(
         `${BASE_URL}/upload/complete`,
         { videoId: newVideoId },
         { headers: { Authorization: `Bearer ${token}` } }
       )
+      let completed
+      try {
+        completed = await completion()
+      } catch (error) {
+        if (cancelled()) return
+        if (error.response && error.response.status !== 503) throw error
+        completed = await completion()
+      }
+      if (cancelled()) return
+      if (completed.data.status === "PROCESSING_FAILED") throw new Error("Video processing failed")
+      if (completed.data.status === "READY") {
+        setUploadPhase("complete")
+        setStatus("Video uploaded and processed successfully")
+        setUploading(false)
+        return
+      }
 
       setUploadPhase("processing")
       setStatus("Processing video... This may take a few minutes.")
@@ -304,9 +337,9 @@ const videoIdRef = useRef(null)
       // WebSocket will handle further status updates
 
     } catch (err) {
-      console.error("❌ Upload error:", err)
+      if (cancelled()) return
       setUploadPhase("failed")
-      setStatus(err.message || "❌ Upload failed. Please try again.")
+      setStatus(err.response?.data?.message || err.message || "Upload failed. Please try again.")
       setUploading(false)
       setProgress(0)
     }
@@ -314,6 +347,8 @@ const videoIdRef = useRef(null)
 
   /* ---------------- RESET ---------------- */
   const reset = () => {
+    attemptRef.current = null
+    videoIdRef.current = null
     setVideo(null)
     setThumbnail(null)
     setThumbnailPreview(null)
@@ -329,13 +364,28 @@ const videoIdRef = useRef(null)
   }
 
   /* ---------------- CANCEL ---------------- */
-  const cancel = () => {
+  async function cancelSession(id) {
+    await axios.post(`${BASE_URL}/${encodeURIComponent(id)}/cancel`, {}, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  }
+
+  const cancel = async () => {
+    const attempt = attemptRef.current
+    if (attempt) attempt.cancelled = true
     if (xhrRef.current) {
       xhrRef.current.abort()
     }
     setUploadPhase("failed")
-    setStatus("Upload cancelled")
-    setTimeout(reset, 1500)
+    setStatus("Cancelling upload...")
+    try {
+      if (attempt?.videoId) await cancelSession(attempt.videoId)
+      setStatus("Upload cancelled")
+      setTimeout(reset, 1500)
+    } catch (error) {
+      setUploading(false)
+      setStatus(error.response?.data?.message || "Could not cancel the upload. Try again.")
+    }
   }
 
   /* ---------------- UI ---------------- */
@@ -350,7 +400,7 @@ const videoIdRef = useRef(null)
               Upload Video
             </h1>
             <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
-              Share your content with the world
+              New videos stay private until you publish them
             </p>
           </div>
 
@@ -411,7 +461,7 @@ const videoIdRef = useRef(null)
               <input
                 ref={videoRef}
                 type="file"
-                accept="video/*"
+                accept=".mp4,.m4v,.mov,.qt,.webm,.mkv,.avi"
                 hidden
                 disabled={uploading}
                 onChange={e => handleVideo(e.target.files[0])}
@@ -463,7 +513,7 @@ const videoIdRef = useRef(null)
               <input
                 ref={thumbRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/gif,image/webp"
                 disabled={uploading}
                 onChange={e => handleThumbnail(e.target.files[0])}
                 className="flex-1 text-sm text-neutral-600 dark:text-neutral-400
