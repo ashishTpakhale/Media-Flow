@@ -166,3 +166,40 @@ test("preflight detects missing indexes before the historical October migration"
   deploy(t, url);
   verifyHistory(url);
 });
+
+test("upgrading the released schema restores searchable vectors and trigram indexes", { skip: skipped }, (t) => {
+  const url = createDatabase(t);
+  deploy(t, url, "20261012101809_sync_schema");
+  sql(url, `
+    INSERT INTO "User" (id, email, username, bio, "passwordHash", "updatedAt")
+      VALUES ('owner', 'owner@example.invalid', 'cinematography', 'Optical diopters', 'fixture', now());
+    INSERT INTO "Video" (id, title, status, visibility, "userId", "updatedAt")
+      VALUES ('video', 'Cinematography guide', 'READY', 'PUBLIC', 'owner', now());
+  `);
+  assert.equal(sql(url, "SELECT to_regclass('video_search_vector_gin_idx') IS NULL"), "t");
+
+  preflight(url);
+  deploy(t, url);
+  verifyHistory(url);
+  assert.equal(sql(url, `
+    SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND (
+      (indexname IN ('video_search_vector_gin_idx', 'user_search_vector_gin_idx')
+        AND indexdef LIKE '%USING gin ("searchVector")%')
+      OR (indexname IN ('video_title_trgm_idx', 'user_username_trgm_idx', 'user_display_name_trgm_idx')
+        AND indexdef LIKE '%USING gist%gist_trgm_ops%')
+    )
+  `), "5");
+  assert.equal(sql(url, `SELECT id FROM "User" WHERE "searchVector" @@ plainto_tsquery('english', 'diopter')`), "owner");
+  sql(url, `UPDATE "Video" SET title = 'Anamorphic cinematography' WHERE id = 'video'`);
+  assert.equal(sql(url, `SELECT id FROM "Video" WHERE "searchVector" @@ plainto_tsquery('english', 'anamorphic')`), "video");
+  assert.equal(sql(url, `
+    SELECT id FROM "User" WHERE similarity(username, 'cinematograpy') > 0.3
+    ORDER BY username <-> 'cinematograpy' LIMIT 1
+  `), "owner");
+  assert.match(sql(url, `
+    SET enable_seqscan = off;
+    EXPLAIN (COSTS OFF) SELECT id FROM "Video"
+    WHERE similarity(title, 'anamorpic') > 0.3 AND status = 'READY' AND visibility = 'PUBLIC'
+    ORDER BY title <-> 'anamorpic' LIMIT 2000
+  `), /video_title_trgm_idx/);
+});

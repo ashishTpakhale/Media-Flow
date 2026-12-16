@@ -136,7 +136,7 @@ module.exports = {
             similarity(title, ${normalizedQuery}) > 0.3
             AND status = 'READY'
             AND visibility = 'PUBLIC'
-          ORDER BY sim DESC
+          ORDER BY title <-> ${normalizedQuery}
           LIMIT 2000;
         `;
         fuzzyVideos.forEach(v => recordVideoScore(v.id, v.sim || 0.5));
@@ -152,7 +152,7 @@ module.exports = {
           FROM "User"
           WHERE
             similarity(username, ${normalizedQuery}) > 0.3
-          ORDER BY sim DESC
+          ORDER BY username <-> ${normalizedQuery}
           LIMIT 1000;
         `;
         fuzzyChannels.forEach(c => recordChannelScore(c.id, c.sim || 0.5));

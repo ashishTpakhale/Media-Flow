@@ -55,6 +55,19 @@ BEGIN
         END IF;
     END IF;
 
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+        IF to_regprocedure('similarity(text,text)') IS NULL THEN
+            blockers := array_append(blockers,
+                'pg_trgm is installed but is not visible on the migration role search path.');
+        END IF;
+    ELSIF NOT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm') THEN
+        blockers := array_append(blockers,
+            'pg_trgm is unavailable on this PostgreSQL server. Provision it before deploying the search migration.');
+    ELSIF NOT has_database_privilege(current_database(), 'CREATE') THEN
+        blockers := array_append(blockers,
+            'The migration role cannot install pg_trgm. Ask the database administrator to provision it.');
+    END IF;
+
     IF cardinality(blockers) > 0 THEN
         RAISE EXCEPTION USING
             MESSAGE = 'Migration preflight blocked',

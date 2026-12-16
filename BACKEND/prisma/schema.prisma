@@ -46,6 +46,9 @@ datasource db {
 
     @@index([email])
     @@index([username])
+    @@index([searchVector(ops: raw("tsvector_ops"))], type: Gin, map: "user_search_vector_gin_idx")
+    @@index([username(ops: raw("gist_trgm_ops"))], type: Gist, map: "user_username_trgm_idx")
+    @@index([displayName(ops: raw("gist_trgm_ops"))], type: Gist, map: "user_display_name_trgm_idx")
   }
 
   // VIDEO MANAGEMENT
@@ -101,6 +104,8 @@ model Video {
   @@index([visibility])
   @@index([createdAt])
   @@index([views])
+  @@index([searchVector(ops: raw("tsvector_ops"))], type: Gin, map: "video_search_vector_gin_idx")
+  @@index([title(ops: raw("gist_trgm_ops"))], type: Gist, map: "video_title_trgm_idx")
 } 
 enum VideoStatus {
   UPLOADING
