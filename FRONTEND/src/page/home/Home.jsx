@@ -14,9 +14,7 @@ const Home = () => {
       try {
         const token = localStorage.getItem("token")
         const res = await fetch(`${API_BASE_URL}/feed/home`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
         })
         const data = await res.json()
         setVideos(data?.videos || [])

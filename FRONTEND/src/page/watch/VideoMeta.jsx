@@ -72,6 +72,8 @@ const VideoMeta = ({
           <div className="flex items-center bg-gray-100 dark:bg-zinc-800 rounded-full overflow-hidden">
             <button
               onClick={handleLike}
+              aria-label="Like"
+              aria-pressed={liked}
               className={`flex items-center gap-2 px-4 py-2 ${
                 liked ? "text-blue-600" : ""
               }`}
@@ -86,6 +88,8 @@ const VideoMeta = ({
 
             <button
               onClick={handleDislike}
+              aria-label="Dislike"
+              aria-pressed={disliked}
               className={`px-4 py-2 ${disliked ? "text-blue-600" : ""}`}
             >
               <ThumbsDown className="w-5 h-5" />

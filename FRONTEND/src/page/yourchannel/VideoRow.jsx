@@ -1,3 +1,4 @@
+import VideoThumbnail from "../../components/VideoThumbnail"
 import {
   BarChart3,
   Pencil,
@@ -74,7 +75,7 @@ const VideoRow = ({ video, handleEditClick, onDelete }) => {
         
         {/* 1. Thumbnail (Full width on mobile, fixed on desktop) */}
         <div className="relative w-full sm:w-40 aspect-video rounded-lg overflow-hidden bg-zinc-800 shrink-0">
-          <img
+          <VideoThumbnail
             src={video.thumbnailUrl || "/placeholder.jpg"}
             alt={video.title}
             className="w-full h-full object-cover"
@@ -151,11 +152,11 @@ const VideoRow = ({ video, handleEditClick, onDelete }) => {
             
             <div className="ml-auto flex items-center gap-2">
                <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
-                video.visibility === 'public' 
+                video.visibility?.toLowerCase() === 'public'
                   ? 'bg-green-900/20 text-green-400 border-green-900/50' 
                   : 'bg-yellow-900/20 text-yellow-400 border-yellow-900/50'
               }`}>
-                {video.visibility === 'public' ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                {video.visibility?.toLowerCase() === 'public' ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
                 {video.visibility.toUpperCase()}
               </span>
             </div>
@@ -164,11 +165,11 @@ const VideoRow = ({ video, handleEditClick, onDelete }) => {
           {/* Mobile Visibility Badge */}
           <div className="sm:hidden mt-2">
              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
-                video.visibility === 'public' 
+                video.visibility?.toLowerCase() === 'public'
                   ? 'bg-green-900/20 text-green-400 border-green-900/50' 
                   : 'bg-yellow-900/20 text-yellow-400 border-yellow-900/50'
               }`}>
-                {video.visibility === 'public' ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                {video.visibility?.toLowerCase() === 'public' ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
                 {video.visibility.toUpperCase()}
               </span>
           </div>

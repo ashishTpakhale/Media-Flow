@@ -1,11 +1,12 @@
 import { API_BASE_URL } from "../../../config/config";
 import  { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 
 
 
 const ChannelPageview = () => {
   const { channelId } = useParams();
+  const navigate = useNavigate();
 
   const [channel, setChannel] = useState(null);
   const [videos, setVideos] = useState([]);
@@ -44,6 +45,7 @@ const ChannelPageview = () => {
 
   /* ---------------- SUBSCRIPTION STATUS ---------------- */
   const fetchSubscriptionStatus = async () => {
+    if (!localStorage.getItem("token")) return;
     try {
       const res = await fetch(
         `${API_BASE_URL}/subscribe/check/${channelId}`,
@@ -58,6 +60,10 @@ const ChannelPageview = () => {
 
   /* ---------------- SUBSCRIBE / UNSUBSCRIBE ---------------- */
   const handleSubscribe = async () => {
+    if (!localStorage.getItem("token")) {
+      navigate("/signin");
+      return;
+    }
     if (subLoading) return;
 
     setSubLoading(true);

@@ -62,12 +62,19 @@ function setPlaybackCookie(res, video, user) {
     path: mediaPath(video.id),
     maxAge: seconds * 1000,
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "strict",
     secure: process.env.NODE_ENV === "production",
   });
 }
 
 function playbackCookieUser(req) {
+  if (req.headers.origin) {
+    const origins = (process.env.CLIENT_URL || "http://localhost:5173,http://localhost:3000").split(",");
+    const apiOrigin = process.env.BACKEND_URL?.replace(/\/+$/, "");
+    if (!origins.some((origin) => origin.trim() === req.headers.origin) && apiOrigin !== req.headers.origin) {
+      return null;
+    }
+  }
   const value = req.headers.cookie?.split(";").map((part) => part.trim())
     .find((part) => part.startsWith(MEDIA_COOKIE + "="))?.slice(MEDIA_COOKIE.length + 1);
   if (!value || !process.env.JWT_SECRET) return null;

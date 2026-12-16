@@ -29,7 +29,7 @@ const ChannelPage = () => {
   const [editForm, setEditForm] = useState({
     title: "",
     description: "",
-    visibility: "public",
+    visibility: "private",
     scheduledAt: "",
     tags: ""
   });
@@ -43,7 +43,7 @@ const ChannelPage = () => {
     setEditForm({
       title: video.title || "",
       description: video.description || "",
-      visibility: video.visibility || "public",
+      visibility: video.visibility?.toLowerCase() || "private",
       scheduledAt: video.scheduledAt
         ? new Date(video.scheduledAt).toISOString().slice(0, 16)
         : "",

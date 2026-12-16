@@ -125,6 +125,8 @@ const {
               {streamUrl ? (
                <HlsPlayer
   src={streamUrl}
+  token={token}
+  videoId={id}
   onPlay={() => {
     onVideoPlay()                   // ← start timer
     if (viewIntervalRef.current) clearTimeout(viewIntervalRef.current)

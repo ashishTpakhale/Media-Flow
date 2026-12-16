@@ -17,6 +17,8 @@ export const useVideoActions = (
   video,
   setVideo
 ) => {
+  const navigate = useNavigate()
+
   const refreshVideoLikes = async () => {
     try {
       const res = await axios.get(`${API_BASE}/videos/${id}/likes`, {

@@ -43,8 +43,12 @@ test("native playback cookies are short-lived, owner-only and bound to one video
   assert.equal(options.path, "/api/videos/media/movie/");
   assert.equal(options.maxAge, 60_000);
   assert.equal(options.httpOnly, true);
+  assert.equal(options.sameSite, "strict");
   const req = { params: { id: "movie" }, headers: { cookie: name + "=" + value } };
   assert.equal(playbackCookieUser(req), "owner");
+  req.headers.origin = "https://unconfigured.example.invalid";
+  assert.equal(playbackCookieUser(req), null);
+  delete req.headers.origin;
   req.params.id = "other";
   assert.equal(playbackCookieUser(req), null);
 });

@@ -45,14 +45,8 @@ createRoot(document.getElementById("root")).render(
       <Route element={<Layout />}>
 
         {/* Public with layout */}
-<Route
-  path="/"
-  element={
-    <AuthWrapper>
-      <Home />
-    </AuthWrapper>
-  }
-/>        <Route path="/videos/:id" element={<Watch />} />
+        <Route path="/" element={<Home />} />
+        <Route path="/videos/:id" element={<Watch />} />
         <Route path="/search" element={<SearchResults />} />
         <Route path="/results" element={<SearchResultsPage />} />
         {/* Protected with layout */}
@@ -88,14 +82,7 @@ createRoot(document.getElementById("root")).render(
             </AuthWrapper>
           }
         />
-      <Route
-          path="/channel/:channelId"
-          element={
-            <AuthWrapper>
-              <ChannelPageview />
-            </AuthWrapper>
-          }
-        />
+        <Route path="/channel/:channelId" element={<ChannelPageview />} />
       </Route>
     </Routes>
   </BrowserRouter>

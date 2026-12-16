@@ -1,3 +1,4 @@
+import VideoThumbnail from "../../components/VideoThumbnail"
 import  { useEffect, useState } from "react"
 import { X, Upload, Trash2, Image as ImageIcon, User, Loader2, Check } from "lucide-react"
 import { API_BASE_URL } from "../../../config/config"
@@ -120,7 +121,7 @@ const token = localStorage.getItem("token")
               </label>
               <div className="relative w-full aspect-video bg-zinc-900 rounded-xl overflow-hidden border border-zinc-800 group ring-1 ring-white/5">
                 {thumbnailPreview || selectedVideo.thumbnailUrl ? (
-                  <img 
+                  <VideoThumbnail
                     src={thumbnailPreview || selectedVideo.thumbnailUrl} 
                     alt="Thumbnail" 
                     className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" 

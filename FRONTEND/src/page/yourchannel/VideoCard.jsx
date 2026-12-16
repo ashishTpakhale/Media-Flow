@@ -1,3 +1,4 @@
+import VideoThumbnail from "../../components/VideoThumbnail"
 import { Edit, Trash2 } from 'lucide-react';
 import { formatNumber, formatDate } from './formatters';
 
@@ -12,7 +13,7 @@ const VideoCard = ({ video, index, handleEditClick, handleDeleteVideo }) => {
       {/* Thumbnail */}
       <div className="relative aspect-video overflow-hidden bg-gradient-to-br from-slate-800 to-slate-900">
         {video.thumbnailUrl ? (
-          <img
+          <VideoThumbnail
             src={video.thumbnailUrl}
             alt={video.title}
             className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
