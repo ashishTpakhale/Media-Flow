@@ -1,18 +1,5 @@
 const { PrismaClient } = require("@prisma/client");
-const jwt = require("jsonwebtoken");
 const prisma = new PrismaClient();
-
-// Extract userId from optional Bearer token (no middleware required)
-const getOptionalUserId = (req) => {
-  try {
-    const auth = req.headers.authorization;
-    if (!auth?.startsWith("Bearer ")) return null;
-    const decoded = jwt.verify(auth.slice(7), process.env.JWT_SECRET);
-    return decoded.id || decoded.userId || decoded.sub || null;
-  } catch {
-    return null;
-  }
-};
 
 // Check if user liked a comment — safe wrapper, won't crash if table missing
 const getUserLikedStatus = async (userId, commentId) => {
@@ -28,12 +15,12 @@ const getUserLikedStatus = async (userId, commentId) => {
 };
 
 // Base include for a comment (NO commentLikes — avoids crash before migration)
-const commentInclude = {
+const commentInclude = (videoId) => ({
   user: {
     select: { id: true, username: true, displayName: true, avatarUrl: true },
   },
-  _count: { select: { replies: true } },
-};
+  _count: { select: { replies: { where: { videoId } } } },
+});
 
 // ─── GET COMMENTS ──────────────────────────────────────────────────────────────
 const getComments = async (req, res) => {
@@ -43,7 +30,7 @@ const getComments = async (req, res) => {
     const limit = parseInt(req.query.limit) || 20;
     const sort = req.query.sort || "newest";
     const skip = (page - 1) * limit;
-    const userId = getOptionalUserId(req);
+    const userId = req.user?.id;
 
     const orderBy =
       sort === "top"
@@ -57,11 +44,12 @@ const getComments = async (req, res) => {
         skip,
         take: limit,
         include: {
-          ...commentInclude,
+          ...commentInclude(videoId),
           replies: {
+            where: { videoId },
             orderBy: { createdAt: "asc" },
             take: 3,
-            include: commentInclude,
+            include: commentInclude(videoId),
           },
         },
       }),
@@ -112,21 +100,24 @@ const getComments = async (req, res) => {
 // ─── GET REPLIES ───────────────────────────────────────────────────────────────
 const getReplies = async (req, res) => {
   try {
-    const { commentId } = req.params;
+    const { id: videoId, commentId } = req.params;
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 10;
     const skip = (page - 1) * limit;
-    const userId = getOptionalUserId(req);
+    const userId = req.user?.id;
+
+    const parent = await prisma.comment.findFirst({ where: { id: commentId, videoId }, select: { id: true } });
+    if (!parent) return res.status(404).json({ error: "Comment not found" });
 
     const [replies, total] = await Promise.all([
       prisma.comment.findMany({
-        where: { parentId: commentId },
+        where: { parentId: commentId, videoId },
         orderBy: { createdAt: "asc" },
         skip,
         take: limit,
-        include: commentInclude,
+        include: commentInclude(videoId),
       }),
-      prisma.comment.count({ where: { parentId: commentId } }),
+      prisma.comment.count({ where: { parentId: commentId, videoId } }),
     ]);
 
     let likedSet = new Set();
@@ -166,9 +157,6 @@ const createComment = async (req, res) => {
     if (!content?.trim()) return res.status(400).json({ error: "Comment content is required" });
     if (content.trim().length > 2000) return res.status(400).json({ error: "Comment too long (max 2000 chars)" });
 
-    const video = await prisma.video.findUnique({ where: { id: videoId } });
-    if (!video) return res.status(404).json({ error: "Video not found" });
-
     if (parentId) {
       const parent = await prisma.comment.findUnique({ where: { id: parentId } });
       if (!parent || parent.videoId !== videoId)
@@ -177,7 +165,7 @@ const createComment = async (req, res) => {
 
     const comment = await prisma.comment.create({
       data: { content: content.trim(), userId, videoId, parentId: parentId || null },
-      include: commentInclude,
+      include: commentInclude(videoId),
     });
 
     res.status(201).json({ ...comment, isLikedByUser: false });
@@ -190,21 +178,21 @@ const createComment = async (req, res) => {
 // ─── EDIT COMMENT ──────────────────────────────────────────────────────────────
 const editComment = async (req, res) => {
   try {
-    const { commentId } = req.params;
+    const { id: videoId, commentId } = req.params;
     const userId = req.user.id;
     const { content } = req.body;
 
     if (!content?.trim()) return res.status(400).json({ error: "Comment content is required" });
     if (content.trim().length > 2000) return res.status(400).json({ error: "Comment too long (max 2000 chars)" });
 
-    const comment = await prisma.comment.findUnique({ where: { id: commentId } });
+    const comment = await prisma.comment.findFirst({ where: { id: commentId, videoId } });
     if (!comment) return res.status(404).json({ error: "Comment not found" });
     if (comment.userId !== userId) return res.status(403).json({ error: "Not authorized" });
 
     const updated = await prisma.comment.update({
       where: { id: commentId },
       data: { content: content.trim(), isEdited: true },
-      include: commentInclude,  // no commentLikes here — safe always
+      include: commentInclude(videoId),  // no commentLikes here — safe always
     });
 
     const isLikedByUser = await getUserLikedStatus(userId, commentId);
@@ -221,11 +209,10 @@ const deleteComment = async (req, res) => {
     const { id: videoId, commentId } = req.params;
     const userId = req.user.id;
 
-    const comment = await prisma.comment.findUnique({ where: { id: commentId } });
+    const comment = await prisma.comment.findFirst({ where: { id: commentId, videoId } });
     if (!comment) return res.status(404).json({ error: "Comment not found" });
 
-    const video = await prisma.video.findUnique({ where: { id: videoId }, select: { userId: true } });
-    if (comment.userId !== userId && video?.userId !== userId)
+    if (comment.userId !== userId && req.accessibleVideo.userId !== userId)
       return res.status(403).json({ error: "Not authorized" });
 
     await prisma.comment.delete({ where: { id: commentId } });
@@ -239,10 +226,10 @@ const deleteComment = async (req, res) => {
 // ─── TOGGLE COMMENT LIKE ───────────────────────────────────────────────────────
 const toggleCommentLike = async (req, res) => {
   try {
-    const { commentId } = req.params;
+    const { id: videoId, commentId } = req.params;
     const userId = req.user.id;
 
-    const comment = await prisma.comment.findUnique({ where: { id: commentId } });
+    const comment = await prisma.comment.findFirst({ where: { id: commentId, videoId } });
     if (!comment) return res.status(404).json({ error: "Comment not found" });
 
     const result = await prisma.$transaction(async (tx) => {
