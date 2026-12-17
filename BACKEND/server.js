@@ -17,6 +17,7 @@ const { startProcessingDispatcher } = require("./queues/processingDispatcher");
 
 const { initializeWebSocket, closeWebSocket, websocketReady } = require("./websocket");
 const authRoutes = require("./modules/auth/routes/authRoutes");
+const { authRedisReady, closeAuthRedis } = require("./modules/auth/routes/authRateLimit");
 const videoRoutes = require("./modules/video/routes/video.routes");
 const subscriptionRoutes = require("./modules/subscription/routes/subscription.routes");
 const feedRoutes = require("./modules/feed/routes/feed.routes");
@@ -39,7 +40,7 @@ app.use((req, res, next) => {
 });
 const server = http.createServer(app);
 const toolsReady = mediaToolsReady([process.env.FFPROBE_PATH || "ffprobe"]);
-const lifecycle = createLifecycle({ prisma, redis, s3, buckets: [process.env.S3_RAW_BUCKET, process.env.S3_PROCESSED_BUCKET, process.env.S3_USER_MEDIA_BUCKET || "user-media"], ready: websocketReady, extra: () => toolsReady });
+const lifecycle = createLifecycle({ prisma, redis, s3, buckets: [process.env.S3_RAW_BUCKET, process.env.S3_PROCESSED_BUCKET, process.env.S3_USER_MEDIA_BUCKET || "user-media"], ready: () => websocketReady() && authRedisReady(), extra: () => toolsReady });
 server.requestTimeout = integer("HTTP_REQUEST_TIMEOUT_MS", 1800000, 1000, 7200000);
 server.headersTimeout = integer("HTTP_HEADERS_TIMEOUT_MS", 60000, 1000, 300000);
 
@@ -146,7 +147,7 @@ installShutdown(async () => {
   clearInterval(metricsPush);
   await Promise.all([closeWebSocket(), stopDispatcher?.(), pushing]);
   await videoQueue.close();
-  require("./modules/auth/routes/authRateLimit").closeAuthRedis();
+  closeAuthRedis();
   require("./redis/publisher").publisher.disconnect();
   redis.disconnect();
   s3.destroy();

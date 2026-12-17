@@ -60,4 +60,4 @@ function authenticationLimit(action) {
   };
 }
 
-module.exports = { authenticationLimit, limitsFor, closeAuthRedis: () => client?.disconnect() };
+module.exports = { authenticationLimit, limitsFor, authRedisReady: () => client?.status === "ready", closeAuthRedis: () => client?.disconnect() };

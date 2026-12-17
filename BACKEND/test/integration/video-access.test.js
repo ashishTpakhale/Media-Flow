@@ -1188,7 +1188,7 @@ async function serveFrontend(t, api, web) {
 test("browser recovers missed processing events and verifies publishing, owner playback and workflow actions", browserOptions, async t => {
   const web = loopback(process.env.MEDIAFLOW_TEST_BROWSER_ORIGIN, ["http:"]).replace(/\/$/, "");
   const f = await fixtures(t, undefined, undefined, web);
-  const password = "fixture-password-2026";
+  const password = randomUUID();
   await f.db.user.update({ where: { id: f.owner }, data: { passwordHash: await require("bcrypt").hash(password, 10) } });
   await serveFrontend(t, f.origin, web);
   const { chromium } = require(path.resolve(browserModule));
@@ -1565,4 +1565,28 @@ test("worker readiness and metrics reflect configured runtime", workerOptions, a
   const metrics = await fetch(origin + "/metrics", { headers: { Authorization: "Bearer " + token } });
   assert.equal(metrics.status, 200);
   assert.match(await metrics.text(), /worker_jobs_completed_total/);
+});
+
+test("a new registration can authenticate and revoke its session by deleting the account", options, async t => {
+  const f = await fixtures(t);
+  await eventually(async () => (await f.request("/ready")).status === 200);
+  const username = "registration-" + randomUUID();
+  const credentials = { email: username + "@example.invalid", password: randomUUID() };
+  const registered = await f.request("/api/register", null, json({ ...credentials, username }));
+  assert.equal(registered.status, 201);
+  const { user } = JSON.parse(registered.body);
+  t.after(async () => {
+    const db = new PrismaClient({ datasourceUrl: loopback(MEDIAFLOW_TEST_POSTGRES_URL, ["postgresql:", "postgres:"]) });
+    try {
+      await db.user.deleteMany({ where: { id: user.id } });
+      await db.processingJob.deleteMany({ where: { videoId: user.id } });
+    } finally { await db.$disconnect(); }
+  });
+  assert.ok(!("passwordHash" in user));
+  const login = await f.request("/api/login", null, json(credentials));
+  assert.equal(login.status, 200);
+  const headers = { Authorization: "Bearer " + JSON.parse(login.body).token };
+  assert.equal((await f.request("/api/aboutme", null, { headers })).status, 200);
+  assert.equal((await f.request("/api/delete", null, { method: "DELETE", headers })).status, 200);
+  assert.equal((await f.request("/api/aboutme", null, { headers })).status, 401);
 });
