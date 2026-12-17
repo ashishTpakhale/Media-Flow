@@ -1,5 +1,5 @@
 import axios from "axios"
-import { useNavigate } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 
 export const useVideoActions = (
   id,
@@ -18,6 +18,8 @@ export const useVideoActions = (
   setVideo
 ) => {
   const navigate = useNavigate()
+  const location = useLocation()
+  const signIn = () => navigate("/signin", { state: { from: location.pathname + location.search } })
 
   const refreshVideoLikes = async () => {
     try {
@@ -43,7 +45,7 @@ export const useVideoActions = (
 
   const handleLike = async () => {
     if (!token) {
-      navigate('/signin')
+      signIn()
       return
     }
 
@@ -80,13 +82,14 @@ export const useVideoActions = (
       }
       await refreshVideoLikes()
     } catch (err) {
-      console.error("Like action failed:", err)
+      if (err.response?.status === 401) signIn()
+      else console.error("Like action failed:", err)
     }
   }
 
   const handleDislike = async () => {
     if (!token) {
-      navigate('/signin')
+      signIn()
       return
     }
 
@@ -120,10 +123,8 @@ export const useVideoActions = (
   }
 
   const handleSubscribe = async () => {
-    if (!token || !channelId) {
-         navigate('/signin')
-      return
-    }
+    if (!token) { signIn(); return }
+    if (!channelId) return
 
     try {
       if (subscribed) {
@@ -152,7 +153,8 @@ export const useVideoActions = (
         setSubscriberCount(prev => prev + 1)
       }
     } catch (err) {
-      console.error("Subscription action failed:", err)
+      if (err.response?.status === 401) signIn()
+      else console.error("Subscription action failed:", err)
     }
   }
 

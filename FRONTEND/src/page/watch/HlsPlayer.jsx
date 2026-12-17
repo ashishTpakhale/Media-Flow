@@ -35,7 +35,6 @@ const HlsPlayer = ({ src, token, videoId, onPlay, onPause, onEnded }) => {
   const [currentQuality, setCurrentQuality] = useState(-1)
   const [loading, setLoading] = useState(true)
   const [playbackError, setPlaybackError] = useState(false)
-  const [seeking, setSeeking] = useState(false)
 
   // ── HLS Setup ─────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -277,8 +276,6 @@ const HlsPlayer = ({ src, token, videoId, onPlay, onPause, onEnded }) => {
             ref={progressRef}
             className="relative h-1 group/progress cursor-pointer"
             onClick={handleSeek}
-            onMouseDown={() => setSeeking(true)}
-            onMouseUp={() => setSeeking(false)}
           >
             {/* Track */}
             <div className="absolute inset-0 rounded-full bg-white/20 hover:h-1.5 transition-all" />

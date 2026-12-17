@@ -18,6 +18,7 @@ export const useVideoData = (id, token, API_BASE) => {
     const controller = new AbortController()
     const options = {
       signal: controller.signal,
+      timeout: 10000,
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     }
     setVideo(null)
@@ -38,22 +39,18 @@ export const useVideoData = (id, token, API_BASE) => {
         setVideo(videoData)
         setStreamUrl(videoData.streamUrl || null)
         setLoading(false)
+        const channelIdFromVideo = videoData.user?.id
+        setChannelId(channelIdFromVideo)
         const [recRes, likeRes] = await Promise.allSettled([
           axios.get(`${API_BASE}/videos/${id}/recommend`, options),
           axios.get(`${API_BASE}/videos/${id}/likes`, options),
         ])
         if (controller.signal.aborted) return
 
-        setVideo({
-          ...videoData,
-          likes: likeRes.value?.data?.totalLikes ?? videoData.likes,
-        })
+        if (likeRes.status === "fulfilled") setVideo(prev => ({ ...prev, likes: likeRes.value?.data?.totalLikes ?? prev.likes }))
 
         setLiked(likeRes.value?.data?.likedByUser || false)
-        setRelated(recRes.value?.data?.videos ?? [])
-
-        const channelIdFromVideo = videoData.user?.id
-        setChannelId(channelIdFromVideo)
+        setRelated(Array.isArray(recRes.value?.data?.videos) ? recRes.value.data.videos : [])
 
         if (channelIdFromVideo) {
           const [subCountRes, subCheckRes] = await Promise.allSettled([
