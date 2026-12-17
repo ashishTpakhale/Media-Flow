@@ -1,18 +1,21 @@
 require("dotenv").config();
+const { validateRuntime, integer } = require("./config/runtime");
+validateRuntime("api");
 
 const express = require("express");
 const http = require("http");
-const { timingSafeEqual } = require("node:crypto");
 const cors = require("cors");
-const cron = require("node-cron");
-const axios = require("axios");
 const rateLimit = require("express-rate-limit");
 const promClient = require("prom-client");
-const { Pushgateway } = promClient;
 const logger = require("./logger");
+const prisma = require("./lib/prisma");
+const redis = require("./lib/redis");
+const { s3 } = require("./config/s3");
+const { createLifecycle, installMetrics, installShutdown, mediaToolsReady } = require("./lib/lifecycle");
+const { videoQueue } = require("./queues/videoQueue");
 const { startProcessingDispatcher } = require("./queues/processingDispatcher");
 
-const { initializeWebSocket } = require("./websocket");
+const { initializeWebSocket, closeWebSocket, websocketReady } = require("./websocket");
 const authRoutes = require("./modules/auth/routes/authRoutes");
 const videoRoutes = require("./modules/video/routes/video.routes");
 const subscriptionRoutes = require("./modules/subscription/routes/subscription.routes");
@@ -26,8 +29,6 @@ const apiRequestDuration = new promClient.Histogram({
   labelNames: ["method", "route", "status"],
   buckets: [0.05, 0.1, 0.3, 0.5, 1, 2, 5],
 });
-if (!process.env.JWT_SECRET || (process.env.NODE_ENV === "production" &&
-    Buffer.byteLength(process.env.JWT_SECRET) < 32)) throw new Error("A sufficiently long JWT_SECRET is required");
 const app = express();
 const proxyHops = process.env.TRUST_PROXY_HOPS || "0";
 if (!/^[0-5]$/.test(proxyHops)) throw new Error("TRUST_PROXY_HOPS must be between 0 and 5");
@@ -37,6 +38,10 @@ app.use((req, res, next) => {
   next();
 });
 const server = http.createServer(app);
+const toolsReady = mediaToolsReady([process.env.FFPROBE_PATH || "ffprobe"]);
+const lifecycle = createLifecycle({ prisma, redis, s3, buckets: [process.env.S3_RAW_BUCKET, process.env.S3_PROCESSED_BUCKET, process.env.S3_USER_MEDIA_BUCKET || "user-media"], ready: websocketReady, extra: () => toolsReady });
+server.requestTimeout = integer("HTTP_REQUEST_TIMEOUT_MS", 1800000, 1000, 7200000);
+server.headersTimeout = integer("HTTP_HEADERS_TIMEOUT_MS", 60000, 1000, 300000);
 
 // ── Rate limiting ─────────────────────────────────────
 const limiter = rateLimit({
@@ -106,23 +111,8 @@ app.use("/api", recommendationRoutes);
 app.use("/api", require("./modules/thumbnail/routes/thumbnail.routes"));
 app.use("/api/analytics", require("./modules/analytics/routes/analytics.routes"));
 
-// ── Health check ──────────────────────────────────────
-app.get("/health", (req, res) => {
-  res.json({ status: "ok", uptime: process.uptime(), timestamp: new Date() });
-});
-
-// ── Prometheus metrics endpoint ───────────────────────
-app.get("/metrics", async (req, res, next) => {
-  const configured = process.env.METRICS_TOKEN;
-  if (!configured) return res.status(404).end();
-  const expected = Buffer.from("Bearer " + configured);
-  const supplied = Buffer.from(req.headers.authorization || "");
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(401).end();
-  try {
-    res.set("Content-Type", promClient.register.contentType);
-    res.end(await promClient.register.metrics());
-  } catch (error) { next(error); }
-});
+lifecycle.install(app);
+installMetrics(app, promClient.register);
 
 // ── Error handling ────────────────────────────────────
 app.use((err, req, res, next) => {
@@ -132,32 +122,33 @@ app.use((err, req, res, next) => {
   res.status(status).json({ message: status === 413 ? "Request too large" : status === 403 ? "Request denied" : status === 400 ? "Invalid request" : "Request could not be completed" });
 });
 
-const PORT = process.env.PORT || 8000;
+const PORT = integer("PORT", 8000, process.env.NODE_ENV === "test" ? 0 : 1, 65535);
 
-server.listen(PORT, () => {
-  logger.info(`Server running on port ${PORT}`);
-  startProcessingDispatcher();
-});
-
-// ── Self ping ─────────────────────────────────────────
-cron.schedule("*/14 * * * *", async () => {
-  try {
-    await axios.get(`${process.env.BACKEND_URL}/health`);
-    logger.info("Backend self-ping ok");
-  } catch (err) {
-    logger.warn("Backend self-ping failed");
-  }
-});
-
-// ── Grafana push (only if URL is set) ─────────────────
-// change this:
+let stopDispatcher;
+let metricsPush;
+let pushing;
 if (process.env.GRAFANA_PUSH_URL) {
-  const gateway = new Pushgateway(process.env.GRAFANA_PUSH_URL);
-  setInterval(async () => {
-    try {
-      await gateway.pushAdd({ jobName: "yt-backend" });
-    } catch (err) {
-      logger.warn("Metrics push failed");
-    }
+  const gateway = new promClient.Pushgateway(process.env.GRAFANA_PUSH_URL, { timeout: 5000 });
+  metricsPush = setInterval(() => {
+    if (pushing) return;
+    pushing = gateway.pushAdd({ jobName: "yt-backend" }).catch(() => logger.warn("Metrics push failed"))
+      .finally(() => { pushing = undefined; });
   }, 15000);
+  metricsPush.unref();
 }
+server.listen(PORT, () => {
+  logger.info("API listening");
+  stopDispatcher = startProcessingDispatcher();
+});
+
+installShutdown(async () => {
+  lifecycle.stop();
+  clearInterval(metricsPush);
+  await Promise.all([closeWebSocket(), stopDispatcher?.(), pushing]);
+  await videoQueue.close();
+  require("./modules/auth/routes/authRateLimit").closeAuthRedis();
+  require("./redis/publisher").publisher.disconnect();
+  redis.disconnect();
+  s3.destroy();
+  await prisma.$disconnect();
+}, logger);

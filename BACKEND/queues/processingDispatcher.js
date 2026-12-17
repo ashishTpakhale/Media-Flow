@@ -121,23 +121,30 @@ async function recoverDispatch(db, queue) {
 function startProcessingDispatcher() {
   const { videoQueue } = require("./videoQueue");
   const { startCleanup } = require("./mediaCleanup");
-  startCleanup(prisma, require("../config/s3").s3);
-  let running = false;
-  async function tick() {
-    if (running) return;
-    running = true;
-    try {
-      await recoverDispatch(prisma, videoQueue);
-    } catch {
-      console.warn("Processing dispatch will retry");
-    } finally {
-      running = false;
-    }
+  const stopCleanup = startCleanup(prisma, require("../config/s3").s3);
+  let running;
+  let stopped = false;
+  let nextRetention = 0;
+  function tick() {
+    if (running || stopped) return;
+    running = (async () => {
+      try {
+        await recoverDispatch(prisma, videoQueue);
+        if (Date.now() >= nextRetention) {
+          await require("./retention").pruneTerminalJobs(prisma, videoQueue);
+          nextRetention = Date.now() + 60000;
+        }
+      } catch {
+        console.warn("Processing dispatch will retry");
+      } finally {
+        running = undefined;
+      }
+    })();
   }
   const timer = setInterval(tick, 2_000);
   timer.unref();
   void tick();
-  return () => clearInterval(timer);
+  return async () => { stopped = true; clearInterval(timer); await Promise.all([running, stopCleanup()]); };
 }
 
 module.exports = { reconcileInstruction, recoverDispatch, startProcessingDispatcher };

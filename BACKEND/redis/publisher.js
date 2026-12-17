@@ -12,4 +12,4 @@ async function publishVideoUpdate(userId, videoId, data) {
   }
 }
 
-module.exports = { publishVideoUpdate };
+module.exports = { publishVideoUpdate, publisher };

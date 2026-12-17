@@ -1,4 +1,7 @@
 require("dotenv").config();
+const { validateRuntime, mediaLimits, integer } = require("./config/runtime");
+validateRuntime("worker");
+const limits = mediaLimits();
 const logger = require("./logger");
 const {
   transcodeDuration,
@@ -13,6 +16,8 @@ const { getRedisConnection, reportRedisError } = require("./config/redis");
 const { beginProcessing, renewLease, finishProcessing, LEASE_MS } = require("./queues/processingJobs");
 const { processMedia } = require("./queues/workerMedia");
 
+const activeControllers = new Set();
+
 async function processVideo(job, lock) {
   const lease = await beginProcessing(prisma, job);
   if (!lease) return;
@@ -22,7 +27,8 @@ async function processVideo(job, lock) {
   }
   const { userId, videoId } = job.data;
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3 * 3600_000)]);
+  activeControllers.add(controller);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(limits.jobTimeout)]);
   async function refresh(stage, progress) {
     if (!await renewLease(prisma, job, lease.token, stage)) throw new Error("Lease lost");
     if (stage) void publishVideoUpdate(userId, videoId, {
@@ -54,13 +60,14 @@ async function processVideo(job, lock) {
     logger.error({ event: "processing_failure", videoId, attempt: lease.attempt, code: "processing_failed" });
     throw new Error(update.errorMessage);
   } finally {
+    activeControllers.delete(controller);
     clearInterval(timer);
     end();
   }
 }
 
 const worker = new Worker("video-processing", processVideo, {
-  connection: getRedisConnection("worker"), concurrency: 1, limiter: { max: 5, duration: 60000 },
+  connection: getRedisConnection("worker"), concurrency: limits.concurrency, limiter: { max: 5, duration: 60000 },
 });
 worker.on("error", (error) => reportRedisError("worker", error));
   // --------------------
@@ -81,29 +88,23 @@ worker.on("error", (error) => reportRedisError("worker", error));
 
 
 
-  const express = require("express");
-const cron = require("node-cron");
-const axios = require("axios");
-
-// Small HTTP server so Render keeps it alive as a Web Service
+const express = require("express");
+const { createLifecycle, installMetrics, installShutdown, mediaToolsReady } = require("./lib/lifecycle");
+const { client } = require("./metrics");
 const app = express();
-const PORT = process.env.WORKER_PORT || 3001;
-
-app.get("/health", (req, res) => {
-  res.json({ status: "worker running", timestamp: new Date() });
-});
-
-app.listen(PORT, () => {
-  console.log(`Worker health server on port ${PORT}`);
-});
-
-// Self ping every 14 mins to prevent Render sleep
-cron.schedule("*/14 * * * *", async () => {
-  try {
-    await axios.get(`${process.env.WORKER_URL}/health`);
-    console.log("Worker self-ping ok");
-  } catch (err) {
-    console.log("Worker self-ping failed");
-  }
-});
-
+const toolsReady = mediaToolsReady([process.env.FFMPEG_PATH || "ffmpeg", process.env.FFPROBE_PATH || "ffprobe"]);
+const lifecycle = createLifecycle({ prisma, redis: { ping: async () => (await worker.client).ping() }, s3,
+  buckets: [process.env.S3_RAW_BUCKET, process.env.S3_PROCESSED_BUCKET], ready: () => worker.isRunning(), extra: () => toolsReady });
+lifecycle.install(app);
+installMetrics(app, client.register);
+const server = app.listen(integer("WORKER_PORT", 3001, process.env.NODE_ENV === "test" ? 0 : 1, 65535), () => logger.info("Worker listening"));
+installShutdown(async () => {
+  lifecycle.stop();
+  const abort = setTimeout(() => { for (const controller of activeControllers) controller.abort(); },
+    Math.max(0, integer("SHUTDOWN_TIMEOUT_MS", 30000, 1000, 300000) - 5000));
+  try { await Promise.all([new Promise(resolve => server.close(resolve)), worker.close()]); }
+  finally { clearTimeout(abort); }
+  require("./redis/publisher").publisher.disconnect();
+  s3.destroy();
+  await prisma.$disconnect();
+}, logger);

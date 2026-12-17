@@ -9,7 +9,9 @@ const { spoolUpload, mediaType, MAX_UPLOAD_BYTES, MAX_THUMBNAIL_BYTES } = requir
 const { validatePlaylist, thumbnailKey } = require("../modules/video/videoMedia");
 
 const run = promisify(execFile);
-const outputLimit = 8 * 1024 ** 3;
+const { mediaLimits } = require("../config/runtime");
+const limits = mediaLimits();
+const outputLimit = limits.outputBytes;
 const segmentLimit = 32 * 1024 ** 2;
 
 async function execute(binary, args, cwd, signal, timeout = 30_000) {
@@ -46,7 +48,7 @@ async function download(object, file, expected, checksum, signal) {
 
 async function encode(dir, type, thumbnail, signal) {
   const input = ["-v", "error", "-max_alloc", "268435456", "-protocol_whitelist", "file",
-    "-threads", "2", "-f", type.demuxer, "-i", "source"];
+    "-threads", String(limits.threads), "-f", type.demuxer, "-i", "source"];
   const probe = await execute(process.env.FFPROBE_PATH || "ffprobe", [
     ...input, "-show_entries", "format=duration:stream=index,codec_type,width,height:stream_disposition=attached_pic",
     "-of", "json",
@@ -56,16 +58,16 @@ async function encode(dir, type, thumbnail, signal) {
   const audio = streams.some((s) => s.codec_type === "audio");
   const duration = Number(format.duration);
   if (!video?.width || !video.height || video.width * video.height > 4096 * 2160 ||
-      !(duration > 0 && duration <= 4 * 3600)) throw new Error("Unsupported video metadata");
+      !(duration > 0 && duration <= limits.maxDuration)) throw new Error("Unsupported video metadata");
 
   const binary = process.env.FFMPEG_PATH || "ffmpeg";
-  const common = ["-nostdin", "-xerror", "-filter_threads", "2", ...input, "-map", "0:" + video.index];
+  const common = ["-nostdin", "-xerror", "-filter_threads", String(limits.threads), ...input, "-map", "0:" + video.index];
   if (!thumbnail) {
     await execute(binary, [...common, "-frames:v", "1", "-vf", "scale=640:-2", "thumbnail.jpg"], dir, signal);
   }
   const args = [...common, "-map", "0:" + video.index,
     ...(audio ? ["-map", "0:a:0", "-map", "0:a:0", "-c:a", "aac", "-ac", "2", "-b:a", "128k"] : []),
-    "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-crf", "22",
+    "-c:v", "libx264", "-threads", String(limits.threads), "-pix_fmt", "yuv420p", "-crf", "22",
     "-filter:v:0", "scale=640:360,fps=30", "-maxrate:v:0", "800k", "-bufsize:v:0", "1200k",
     "-filter:v:1", "scale=1280:720,fps=30", "-maxrate:v:1", "2800k", "-bufsize:v:1", "4200k",
     "-g", "180", "-sc_threshold", "0", "-var_stream_map", audio ? "v:0,a:0 v:1,a:1" : "v:0 v:1",
@@ -84,7 +86,7 @@ async function encode(dir, type, thumbnail, signal) {
     }
   }, 5000);
   try {
-    await execute(binary, args, dir, AbortSignal.any([signal, controller.signal]), 2 * 3600_000);
+    await execute(binary, args, dir, AbortSignal.any([signal, controller.signal]), limits.encodeTimeout);
     controller.signal.throwIfAborted();
   } finally {
     clearInterval(monitor);
@@ -184,7 +186,7 @@ async function processMedia(client, lease, signal, stage) {
     // Decode both local renditions before exposing a reference to either one.
     for (const variant of files.filter((file) => /^stream_\d+\.m3u8$/.test(file))) {
       await execute(process.env.FFMPEG_PATH || "ffmpeg", [
-        "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file", "-threads", "2",
+        "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file", "-threads", String(limits.threads),
         "-i", variant, "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-",
       ], dir, signal, 30 * 60_000);
     }

@@ -224,27 +224,30 @@ function startCleanup(db, client) {
   let nextVideoBackfill = 0;
   let cursor;
   let nextBackfill = 0;
-  let running = false;
-  async function tick() {
-    if (running) return;
-    running = true;
-    try {
-      await recoverCleanup(db, client);
-      if (Date.now() >= nextBackfill) {
-        cursor = await backfillCleanup(db, cursor);
-        if (!cursor) nextBackfill = Date.now() + 60000;
+  let running;
+  let stopped = false;
+  function tick() {
+    if (running || stopped) return;
+    running = (async () => {
+      try {
+        await recoverCleanup(db, client);
+        if (Date.now() >= nextBackfill) {
+          cursor = await backfillCleanup(db, cursor);
+          if (!cursor) nextBackfill = Date.now() + 60000;
+        }
+        if (Date.now() >= nextVideoBackfill) {
+          videoCursor = await backfillVideos(db, videoCursor);
+          if (!videoCursor) nextVideoBackfill = Date.now() + 60000;
+        }
       }
-      if (Date.now() >= nextVideoBackfill) {
-        videoCursor = await backfillVideos(db, videoCursor);
-        if (!videoCursor) nextVideoBackfill = Date.now() + 60000;
-      }
-    }
-    catch { console.warn("Media cleanup will retry"); }
-    finally { running = false; }
+      catch { console.warn("Media cleanup will retry"); }
+      finally { running = undefined; }
+    })();
   }
   const timer = setInterval(tick, 2000);
   timer.unref();
   void tick();
+  return async () => { stopped = true; clearInterval(timer); await running; };
 }
 
 module.exports = { enqueueCleanup, queueThumbnail, retireVideo, recoverCleanup, startCleanup, deleteKeys, cleanupId, profileMediaKey };

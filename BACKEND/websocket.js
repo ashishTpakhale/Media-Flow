@@ -11,6 +11,7 @@ const allowedOrigins = rawOrigins.split(",").map((o) => o.trim());
 
 const initializeWebSocket = (server) => {
   io = new Server(server, {
+    allowRequest: (req, callback) => callback(null, !req.headers.origin || allowedOrigins.includes("*") || allowedOrigins.includes(req.headers.origin)),
     cors: {
       origin: allowedOrigins.includes("*") ? "*" : allowedOrigins,
       credentials: true,
@@ -55,6 +56,8 @@ module.exports = {
   initializeWebSocket,
   emitToUser,
   emitVideoUpdate,
+  closeWebSocket: () => { subscriber.disconnect(); return new Promise(resolve => io ? io.close(resolve) : resolve()); },
+  websocketReady: () => subscriber.status === "ready",
 }
 const subscriber = new Redis(getRedisConnection("subscriber"));
 subscriber.on("error", (error) => reportRedisError("subscriber", error));
