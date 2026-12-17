@@ -740,7 +740,7 @@ async function startWorker(t, env) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "mediaflow-worker-test-"));
   const proc = spawn(process.execPath, [path.resolve(__dirname, "../../worker.js")], {
     cwd, windowsHide: true, stdio: "ignore",
-    env: { ...env, WORKER_PORT: "0", FFMPEG_PATH: ffmpeg, TMP: cwd, TEMP: cwd, TMPDIR: cwd,
+    env: { ...env, WORKER_PORT: env.WORKER_PORT || "0", FFMPEG_PATH: ffmpeg, TMP: cwd, TEMP: cwd, TMPDIR: cwd,
       SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, NODE_ENV: "test" },
   });
   const closed = once(proc, "close");
@@ -1511,4 +1511,58 @@ test("diagnostics and metrics redact request credentials and sensitive fields", 
   const metrics = await authorized.text();
   assert.ok(!metrics.includes(token));
   assert.ok(!metrics.includes(marker));
+});
+
+test("readiness reports live dependency failures without leaking configuration", options, async t => {
+  const f = await fixtures(t);
+  await eventually(async () => (await f.request("/ready")).status === 200);
+  assert.equal((await f.request("/live")).status, 200);
+  const unavailable = await startApi(t, { ...f.apiEnv, REDIS_URL: "redis://127.0.0.1:1/12" });
+  const response = await fetch(unavailable.origin + "/ready");
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { status: "unavailable" });
+  assert.equal((await fetch(unavailable.origin + "/live")).status, 200);
+  const storage = await startApi(t, { ...f.apiEnv, S3_ENDPOINT: "http://127.0.0.1:1" });
+  assert.equal((await fetch(storage.origin + "/ready")).status, 503);
+});
+
+test("old queue history is removed only after a durable terminal instruction", options, async t => {
+  const f = await fixtures(t, undefined, "redis://127.0.0.1:1/12");
+  const video = await f.addVideo("PRIVATE", { status: "PROCESSING", processingGeneration: 1 });
+  const id = processingJobId(video.id, 1);
+  await f.db.processingJob.create({ data: { id, videoId: video.id, generation: 1, jobType: "VIDEO_TRANSCODE" } });
+  const job = await f.queue.add("retention-fixture", {}, { jobId: id });
+  const connection = new Redis(MEDIAFLOW_TEST_REDIS_URL, { maxRetriesPerRequest: null });
+  const worker = new Worker("video-processing", async () => {}, { connection });
+  try { await eventually(async () => (await job.getState()) === "completed"); }
+  finally { await worker.close(); connection.disconnect(); }
+  const { pruneTerminalJobs } = require("../../queues/retention");
+  const future = Date.now() + 366 * 86400000;
+  await pruneTerminalJobs(f.db, f.queue, future);
+  assert.ok(await f.queue.getJob(id));
+  await f.db.processingJob.update({ where: { id }, data: { status: "COMPLETED", completedAt: new Date() } });
+  await pruneTerminalJobs(f.db, f.queue, future);
+  assert.ok(await f.queue.getJob(id));
+  await f.db.video.update({ where: { id: video.id }, data: { status: "READY" } });
+  await pruneTerminalJobs(f.db, f.queue, future);
+  assert.equal(await f.queue.getJob(id), undefined);
+  assert.ok(await f.db.processingJob.findUnique({ where: { id } }));
+});
+
+test("worker readiness and metrics reflect configured runtime", workerOptions, async t => {
+  const f = await fixtures(t);
+  const free = net.createServer();
+  free.listen(0, "127.0.0.1");
+  await once(free, "listening");
+  const port = free.address().port;
+  await new Promise(resolve => free.close(resolve));
+  const token = randomUUID();
+  await startWorker(t, { ...f.apiEnv, WORKER_PORT: String(port), METRICS_TOKEN: token });
+  const origin = "http://127.0.0.1:" + port;
+  await eventually(async () => (await fetch(origin + "/ready").catch(() => null))?.status === 200);
+  assert.equal((await fetch(origin + "/live")).status, 200);
+  assert.equal((await fetch(origin + "/metrics")).status, 401);
+  const metrics = await fetch(origin + "/metrics", { headers: { Authorization: "Bearer " + token } });
+  assert.equal(metrics.status, 200);
+  assert.match(await metrics.text(), /worker_jobs_completed_total/);
 });
