@@ -1,8 +1,28 @@
 # MediaFlow
 
+## Project overview
+
 MediaFlow is a video publishing application built with React and Node.js. Creators upload a video, follow its processing progress, preview the result privately and choose who can watch it. Viewers can search public videos and channels, browse feeds, subscribe, like videos and participate in threaded discussions.
 
 The API and media worker run as separate processes. PostgreSQL records what should happen to each video, Redis coordinates background work, and S3-compatible storage holds the media. A worker can restart without requiring the creator to submit the upload again.
+
+## Key features
+
+- Direct-to-storage video uploads with an API fallback and input verification.
+- Background transcoding with adaptive HLS playback and real-time processing updates.
+- Private, unlisted and public videos with access-controlled playback.
+- Video management, thumbnails, cancellation, retries and durable asset cleanup.
+- Search, discovery feeds, watch history, subscriptions, likes and comments.
+
+## Technology stack
+
+| Layer | Technologies |
+| --- | --- |
+| Frontend | React, Vite, Tailwind CSS, React Router and hls.js |
+| API | Node.js, Express, JWT, bcrypt and Socket.IO |
+| Data | PostgreSQL, Prisma and Redis |
+| Media | BullMQ, FFmpeg, FFprobe and S3-compatible storage |
+| Operations | Docker Compose, Prometheus and Winston |
 
 ## Architecture
 
@@ -23,26 +43,7 @@ flowchart LR
     API -->|Socket.IO| UI
 ```
 
-| Area | Implementation |
-| --- | --- |
-| Browser | React, Vite, Tailwind CSS, React Router, hls.js and Socket.IO |
-| API | Express, JWT authentication, bcrypt, Prisma and the AWS SDK for S3 |
-| Data and discovery | PostgreSQL full-text search, trigram matching, channel subscriptions, watch history and ranked recommendations |
-| Background processing | BullMQ, Redis, FFprobe, FFmpeg and HLS |
-| Operations | Docker Compose for local services, Prometheus metrics, Winston logs and Node's test runner |
-
-## Code guide
-
-| Start here | What to follow |
-| --- | --- |
-| [Upload controllers](BACKEND/modules/video/controllers) | Session creation, direct and fallback transfers, completion and retries |
-| [Dispatch and recovery](BACKEND/queues/processingDispatcher.js) | How the API repairs a missing queue entry after a Redis outage |
-| [Processing leases](BACKEND/queues/processingJobs.js) | How a worker proves it still owns the current attempt before publishing |
-| [Media pipeline](BACKEND/queues/workerMedia.js) | Input integrity checks, FFmpeg arguments and playlist validation |
-| [Access policy](BACKEND/modules/video/videoAccess.js) | The difference between sharing a link and appearing in discovery |
-| [Browser workflows](FRONTEND/src/page) | Upload, playback, channel management, feeds and search |
-
-## From upload to playback
+## Video upload, processing and playback
 
 1. The API creates a private video and an owner-bound upload session. The browser can send a single file directly to storage using a short-lived signed URL or stream it through the fallback API. The maximum input size is 5 GiB. Supported containers include MP4, MOV, WebM, MKV and AVI. Media must also pass decoding and resource checks.
 2. Completion verifies the uploaded object and seals a separate processing input. One PostgreSQL transaction records the state transition and processing instruction. The dispatcher can recover missing Redis jobs from this record.
@@ -58,16 +59,28 @@ flowchart LR
 
 Access is checked again on subsequent media requests. Active storage reads have a 15-second deadline. Previously downloaded or buffered bytes can still play. Public profile images use a separate bucket.
 
-## Run locally
+## Project structure
+
+| Path | Responsibility |
+| --- | --- |
+| [FRONTEND/src](FRONTEND/src) | Browser interface and video player |
+| [BACKEND/modules](BACKEND/modules) | API routes and application logic |
+| [BACKEND/queues](BACKEND/queues) | Processing, recovery and cleanup |
+| [BACKEND/prisma](BACKEND/prisma) | Database schema and migrations |
+| [BACKEND/test](BACKEND/test) | Automated backend verification |
+
+## Prerequisites and installation
 
 Install Node.js 24 with npm, Docker with Compose, and FFmpeg with ffprobe, libx264 and AAC support. Run the commands below from a local checkout. The backend setup uses PowerShell.
 
 ```powershell
-git clone --branch fix/production-readiness https://github.com/ashishTpakhale/Media-Flow.git
+git clone https://github.com/ashishTpakhale/Media-Flow.git
 Set-Location Media-Flow/BACKEND
 npm ci
 Copy-Item .env.example .env
 ```
+
+### Environment configuration
 
 Edit **BACKEND/.env** before starting services. Use new local credentials and keep the file private.
 
@@ -75,6 +88,8 @@ Edit **BACKEND/.env** before starting services. Use new local credentials and ke
 - Set REDIS_PASSWORD, S3_ACCESS_KEY and S3_SECRET_KEY. Use a distinct random JWT_SECRET of at least 32 bytes. Generate a secret with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
 - Use CLIENT_URL=http://localhost:5173 and BACKEND_URL=http://localhost:8000. Keep S3_ENDPOINT reachable from the browser and both backend processes. Keep all three bucket names distinct.
 - Set FFMPEG_PATH and FFPROBE_PATH to the corresponding executables if they are outside PATH. Start with one worker and the default resource limits.
+
+## Running locally
 
 Start the local services, initialize bucket permissions and apply the migrations from **BACKEND**.
 
@@ -96,7 +111,7 @@ npm run dev -- --host localhost --port 5173 --strictPort
 
 Set VITE_BASE_URL to the API origin without an /api suffix. Open [MediaFlow](http://localhost:5173), create an account and upload a short video. Wait for [API readiness](http://localhost:8000/ready) and [worker readiness](http://localhost:3001/ready) before sending traffic. A successful /live response only confirms the process is running. Stop the application processes before running `docker compose down` from BACKEND to preserve local volumes.
 
-## Verification
+## Testing
 
 | Directory | Command | Coverage |
 | --- | --- | --- |
@@ -113,13 +128,9 @@ Use dedicated disposable loopback services for integration tests. The suite crea
 - For browser checks, set MEDIAFLOW_TEST_BROWSER_ORIGIN to http://127.0.0.1:5173 and allow that origin in the fixture storage CORS settings. Keep the port free. Point MEDIAFLOW_TEST_PLAYWRIGHT_MODULE at a local Playwright Core installation and MEDIAFLOW_TEST_CHROME_PATH at a compatible Chromium executable.
 - Inspect the test runner's skip count. Infrastructure-dependent checks can skip when their configuration is absent.
 
-## Security, reliability and deployment
+## Deployment prerequisites and documentation
 
-Authentication limits use Redis across API replicas. Uploads validate ownership, content and size. Remote thumbnail imports and unfinished chunked uploads are disabled. Processing uses at-least-once delivery, deterministic job identities and conditional database writes. Manual retries create new generations. Durable cleanup instructions retain the information needed to retry partial storage failures.
-
-Before exposing the application, configure TLS, explicit browser origins, trusted proxy hops, WebSocket forwarding, managed secrets, database pool budgets and authenticated Redis with persistence and no eviction. Verify anonymous access is denied for raw and processed media. Configure upload CORS, multipart cleanup and version retention with the chosen storage provider. Set METRICS_TOKEN to enable authenticated /metrics endpoints. Supervise the API and worker separately and use /live for liveness and /ready for traffic admission.
-
-Budget temporary storage for both source and output files per concurrent attempt. The default worker accepts up to four hours of media and allows 8 GiB of generated output per attempt. Verify runtime image provenance, CPU and memory limits, shutdown deadlines, backups and restoration in the target environment. Native Safari HLS and cross-origin cookie behavior require browser-specific qualification. Passwords are limited to 72 UTF-8 bytes. Older accounts with longer passwords may need support-assisted recovery. The application has no self-service password recovery flow. Cleanup records remain available for late-write reconciliation and require capacity monitoring.
+Before deployment, configure HTTPS, trusted proxies, WebSocket forwarding, strong secrets, authenticated Redis with persistence, private media buckets and storage CORS. Size worker CPU, memory and temporary disk for the configured concurrency. Native Safari playback, production storage settings and host-level shutdown require environment-specific qualification. Self-service password recovery is currently unavailable.
 
 See [Backend operations](BACKEND/Operations.md) for migration, recovery, retention and rollback procedures.
 
