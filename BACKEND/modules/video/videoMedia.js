@@ -3,6 +3,7 @@ const jwt = require("jsonwebtoken");
 const { mediaPath } = require("./videoPresentation");
 
 const mediaFile = /^[\w-][\w.-]*\.(m3u8|ts|m4s|mp4|aac|vtt)$/;
+const attemptMaster = /^g\d+\/[a-f0-9-]{36}\/master\.m3u8$/;
 const MEDIA_COOKIE = "mediaflow_playback";
 const MEDIA_TIMEOUT_MS = 15_000;
 
@@ -24,11 +25,15 @@ function playlistKey(video, bucket) {
   const key = storedKey(video.masterPlaylist, bucket);
   const prefix = "videos/" + video.id + "/";
   const file = key?.startsWith(prefix) ? key.slice(prefix.length) : "";
+  if (attemptMaster.test(file)) return key;
   return mediaFile.test(file) && file.endsWith(".m3u8") ? key : null;
 }
 
 function thumbnailKey(video, bucket) {
   const key = storedKey(video.thumbnailUrl, bucket);
+  const master = playlistKey(video, bucket);
+  if (master && attemptMaster.test(master.slice(("videos/" + video.id + "/").length)) &&
+      key === master.replace(/master\.m3u8$/, "thumbnail.jpg")) return key;
   const prefix = "thumbnails/" + video.id;
   return key?.startsWith(prefix) && /^(?:-\d+)?\.jpg$/.test(key.slice(prefix.length)) ? key : null;
 }

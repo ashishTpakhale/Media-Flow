@@ -170,5 +170,6 @@ async function verifyVideoFile(file, type) {
 
 module.exports = {
   MAX_UPLOAD_BYTES, MAX_THUMBNAIL_BYTES, UPLOAD_URL_SECONDS, UPLOAD_SESSION_MS, TRANSFER_TIMEOUT_MS, UploadError,
+  mediaType: (mime) => types[mimeHeader(mime)],
   mimeHeader, uploadMetadata, uploadPlan, originalKey, stagingKey, withUploadFile, spoolUpload, verifyVideoFile,
 };
