@@ -13,7 +13,7 @@ async function hasSealedOriginal(plan, bucket, signal) {
       || !/^[a-zA-Z0-9+/]{43}=$/.test(head.Metadata?.sha256 || "")) {
       throw new UploadError(503, "The stored processing input could not be verified");
     }
-    return true;
+    return head.Metadata.sha256;
   } catch (error) {
     if (notFound(error)) return false;
     throw error;
@@ -23,7 +23,8 @@ async function hasSealedOriginal(plan, bucket, signal) {
 async function sealUpload(plan, signal) {
   const Bucket = process.env.S3_RAW_BUCKET;
   if (!Bucket) throw new UploadError(503, "Upload storage is not configured");
-  if (await hasSealedOriginal(plan, Bucket, signal)) return;
+  const existing = await hasSealedOriginal(plan, Bucket, signal);
+  if (existing) return existing;
 
   let source;
   try {
@@ -38,7 +39,7 @@ async function sealUpload(plan, signal) {
     if (source.ContentLength !== plan.bytes || mimeHeader(source.ContentType) !== plan.mime) {
       throw new UploadError(422, "Stored upload does not match its declared size or media type");
     }
-    await withUploadFile(async (file) => {
+    return await withUploadFile(async (file) => {
       const checksum = await spoolUpload(source.Body, file, plan.bytes, signal);
       await verifyVideoFile(file, plan.type);
       signal.throwIfAborted();
@@ -49,9 +50,13 @@ async function sealUpload(plan, signal) {
           Bucket, Key: plan.canonical, Body: body, ContentLength: plan.bytes, ContentType: plan.mime,
           IfNoneMatch: "*", ChecksumSHA256: checksum, Metadata: { sha256: checksum },
         }), { abortSignal: signal });
+        return checksum;
       } catch (error) {
         const status = error.$metadata?.httpStatusCode;
-        if ((status !== 412 && status !== 409) || !await hasSealedOriginal(plan, Bucket, signal)) throw error;
+        if (status !== 412 && status !== 409) throw error;
+        const sealed = await hasSealedOriginal(plan, Bucket, signal);
+        if (!sealed) throw error;
+        return sealed;
       } finally {
         body.destroy();
       }

@@ -35,8 +35,9 @@ async function completeUpload(req, res) {
     if (video.status !== "UPLOADING") return await acknowledgeUpload(res, video);
 
     const plan = uploadPlan(video);
+    let checksum;
     try {
-      await sealUpload(plan, signal);
+      checksum = await sealUpload(plan, signal);
     } catch (error) {
       // Another completion may have committed and removed staging while this request was reading it.
       const latest = await loadUpload(videoId, userId);
@@ -62,7 +63,7 @@ async function completeUpload(req, res) {
       });
       const committed = { ...video, status: "PROCESSING", processingStage: VERIFIED,
         originalFileUrl: plan.canonical, processingGeneration: video.processingGeneration + 1 };
-      await createProcessingJob(tx, committed, committed.processingGeneration);
+      await createProcessingJob(tx, committed, committed.processingGeneration, checksum);
       return committed;
     });
 

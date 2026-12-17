@@ -1,4 +1,4 @@
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 
 const MAX_AUTOMATIC_ATTEMPTS = 3;
 const MAX_MANUAL_RETRIES = 3;
@@ -10,11 +10,11 @@ function processingJobId(videoId, generation) {
 }
 
 // Called in the transaction that advances Video.processingGeneration.
-function createProcessingJob(tx, video, generation) {
+function createProcessingJob(tx, video, generation, checksum) {
   return tx.processingJob.create({ data: {
     id: processingJobId(video.id, generation), videoId: video.id, generation,
     jobType, maxAttempts: MAX_AUTOMATIC_ATTEMPTS,
-    metadata: { userId: video.userId, s3Key: video.originalFileUrl },
+    metadata: { userId: video.userId, s3Key: video.originalFileUrl, ...(checksum && { checksum }) },
   } });
 }
 
@@ -32,49 +32,97 @@ function validIdentity(job) {
   return Number.isSafeInteger(generation) && generation > 0 && job.id === processingJobId(videoId, generation);
 }
 
-function durableJob(job) {
-  return job.data.generation === undefined ? null : {
-    id: job.id, videoId: job.data.videoId, generation: job.data.generation, jobType,
-    status: { in: activeStatuses },
-  };
+// Lock in the same order as cancellation. All authority checks use database time.
+const LEASE_MS = 30_000;
+
+async function locked(db, job, action) {
+  if (!validIdentity(job)) return false;
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Video" WHERE id = ${job.data.videoId} FOR UPDATE`;
+    const video = await tx.video.findFirst({ where: currentVideo(job) });
+    if (!video) return false;
+    if (job.data.generation === undefined) {
+      await tx.processingJob.upsert({
+        where: { id: job.id }, update: {},
+        create: { id: job.id, videoId: video.id, generation: 0, jobType,
+          metadata: { userId: video.userId, s3Key: video.originalFileUrl } },
+      });
+    }
+    await tx.$queryRaw`SELECT id FROM "ProcessingJob" WHERE id = ${job.id} FOR UPDATE`;
+    const row = await tx.processingJob.findFirst({ where: {
+      id: job.id, videoId: video.id, generation: video.processingGeneration, jobType,
+      status: { in: activeStatuses },
+    } });
+    if (!row) return false;
+    const [{ now }] = await tx.$queryRaw`SELECT clock_timestamp() AS now`;
+    return action(tx, video, row, now);
+  });
 }
 
-// This is a generation guard. BullMQ still owns attempt locking and stalled-job recovery.
-async function beginProcessing(prisma, job) {
-  if (!validIdentity(job)) return false;
-  const durable = durableJob(job);
-  return prisma.$transaction(async (tx) => {
-    const video = await tx.video.updateMany({
-      where: currentVideo(job), data: { processingStage: "DOWNLOAD" },
-    });
-    if (!video.count) return false;
-    if (durable) {
-      const instruction = await tx.processingJob.updateMany({
-        where: durable, data: { status: "PROCESSING", startedAt: new Date() },
-      });
-      if (!instruction.count) throw new Error("Processing instruction is no longer active");
+function beginProcessing(db, job) {
+  return locked(db, job, async (tx, video, row, now) => {
+    if (row.leaseExpiresAt > now) return { busy: true };
+    if (row.attempts >= row.maxAttempts) {
+      await failExpired(tx, video, row, now);
+      return false;
     }
+    const token = randomUUID();
+    const prefix = "videos/" + video.id + "/g" + row.generation + "/" + token + "/";
+    const metadata = { ...row.metadata, prefixes: [...(row.metadata?.prefixes || []), prefix] };
+    await tx.processingJob.update({ where: { id: row.id }, data: {
+      status: "PROCESSING", startedAt: now, attempts: { increment: 1 }, metadata,
+      leaseToken: token, leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
+    } });
+    await tx.video.update({ where: { id: video.id }, data: { processingStage: "DOWNLOAD" } });
+    return { token, prefix, video, attempt: row.attempts + 1, max: row.maxAttempts, metadata };
+  });
+}
+
+async function failExpired(tx, video, row, now) {
+  const error = "Processing attempts exhausted";
+  await tx.video.update({ where: { id: video.id }, data: {
+    status: "PROCESSING_FAILED", processingStage: "FAILED", processingAttempts: row.attempts, errorMessage: error,
+  } });
+  await tx.processingJob.update({ where: { id: row.id }, data: {
+    status: "FAILED", completedAt: now, error, leaseToken: null, leaseExpiresAt: null,
+  } });
+}
+
+function recoverExpired(db, job) {
+  return locked(db, job, async (tx, video, row, now) => {
+    if (row.status !== "PROCESSING" || row.leaseExpiresAt > now) return false;
+    if (row.attempts >= row.maxAttempts) {
+      await failExpired(tx, video, row, now);
+      return false;
+    }
+    await tx.processingJob.update({ where: { id: row.id }, data: {
+      status: "PENDING", leaseToken: null, leaseExpiresAt: null, dispatchedAt: null,
+    } });
     return true;
   });
 }
 
-async function finishProcessing(prisma, job, data, terminalStatus, attempts) {
-  if (!validIdentity(job)) return false;
-  const durable = durableJob(job);
-  return prisma.$transaction(async (tx) => {
-    const updated = await tx.video.updateMany({ where: currentVideo(job), data });
-    if (!updated.count) return false;
-    if (durable) {
-      const instruction = await tx.processingJob.updateMany({
-        where: durable,
-        data: {
-          ...(attempts !== undefined && { attempts }),
-          ...(data.errorMessage !== undefined && { error: data.errorMessage }),
-          ...(terminalStatus && { status: terminalStatus, completedAt: new Date() }),
-        },
-      });
-      if (!instruction.count) throw new Error("Processing instruction is no longer active");
-    }
+function renewLease(db, job, token, stage) {
+  return locked(db, job, async (tx, video, row, now) => {
+    if (!token || row.leaseToken !== token || !(row.leaseExpiresAt > now)) return false;
+    await tx.processingJob.update({ where: { id: row.id }, data: {
+      leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
+    } });
+    if (stage) await tx.video.update({ where: { id: video.id }, data: { processingStage: stage } });
+    return true;
+  });
+}
+
+function finishProcessing(db, job, token, data, terminalStatus) {
+  return locked(db, job, async (tx, video, row, now) => {
+    if (!token || row.leaseToken !== token || !(row.leaseExpiresAt > now)) return false;
+    await tx.video.update({ where: { id: video.id }, data: {
+      ...data, processingAttempts: row.attempts, lastProcessedAt: now,
+    } });
+    await tx.processingJob.update({ where: { id: row.id }, data: {
+      status: terminalStatus || "PENDING", error: data.errorMessage ?? null,
+      completedAt: terminalStatus ? now : null, leaseToken: null, leaseExpiresAt: null,
+    } });
     return true;
   });
 }
@@ -82,4 +130,5 @@ async function finishProcessing(prisma, job, data, terminalStatus, attempts) {
 module.exports = {
   MAX_AUTOMATIC_ATTEMPTS, MAX_MANUAL_RETRIES, jobType, activeStatuses,
   processingJobId, createProcessingJob, currentVideo, beginProcessing, finishProcessing,
+  renewLease, recoverExpired, LEASE_MS,
 };

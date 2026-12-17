@@ -11,9 +11,9 @@ const { test } = require("node:test");
 const jwt = require("jsonwebtoken");
 const Redis = require("ioredis");
 const { PrismaClient } = require("@prisma/client");
-const { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
+const { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command } = require("@aws-sdk/client-s3");
 const { Queue, Worker } = require("bullmq");
-const { processingJobId, beginProcessing, finishProcessing } = require("../../queues/processingJobs");
+const { processingJobId, beginProcessing, finishProcessing, renewLease } = require("../../queues/processingJobs");
 const { reconcileInstruction, recoverDispatch } = require("../../queues/processingDispatcher");
 
 const { MEDIAFLOW_TEST_POSTGRES_URL, MEDIAFLOW_TEST_REDIS_URL, MEDIAFLOW_TEST_S3_ENDPOINT,
@@ -92,6 +92,12 @@ async function fixtures(t, apiStorage, apiRedis) {
   const redisKeys = [];
   t.after(async () => {
     try {
+      for (const videoId of new Set(videoIds)) {
+        const { Contents = [] } = await s3.send(new ListObjectsV2Command({
+          Bucket: processed, Prefix: "videos/" + videoId + "/g",
+        }));
+        for (const { Key } of Contents) objects.push({ Bucket: processed, Key });
+      }
       await Promise.all(objects.map((object) => s3.send(new DeleteObjectCommand(object))));
     } finally {
       try {
@@ -146,6 +152,7 @@ async function fixtures(t, apiStorage, apiRedis) {
   async function trackUpload(id) {
     videoIds.push(id);
     const row = await db.video.findUniqueOrThrow({ where: { id }, include: { uploadSession: true } });
+    if (row.thumbnailUrl === 'thumbnails/' + id + '.jpg') objects.push({ Bucket: processed, Key: row.thumbnailUrl });
     objects.push({ Bucket: raw, Key: row.originalFileUrl });
     if (row.uploadSession.tempPath) objects.push({ Bucket: raw, Key: row.uploadSession.tempPath });
     return row;
@@ -168,7 +175,7 @@ async function fixtures(t, apiStorage, apiRedis) {
   }
 
   return { db, addVideo, object, request, cache, owner, other, origin: api.origin, raw, processed, endpoint,
-    auth, trackUpload, s3, queue, restart };
+    auth, trackUpload, s3, queue, restart, apiEnv };
 }
 
 async function eventually(read) {
@@ -655,12 +662,17 @@ test("manual retries have distinct generations and stale jobs cannot mutate vide
   const job = await eventually(() => f.queue.getJob(id2));
   assert.ok(await f.queue.getJob(oldId));
   assert.equal(await beginProcessing(f.db, oldJob), false);
-  assert.equal(await finishProcessing(f.db, oldJob, { status: "READY" }, "COMPLETED", 1), false);
-  assert.equal(await beginProcessing(f.db, job), true);
-  assert.equal(await finishProcessing(f.db, job, { processingStage: "RETRYING", processingAttempts: 1 }, null, 1), true);
+  assert.equal(await finishProcessing(f.db, oldJob, "stale", { status: "READY" }, "COMPLETED"), false);
+  const first = await beginProcessing(f.db, job);
+  assert.ok(first.token);
+  assert.equal(await renewLease(f.db, job, first.token), true);
+  assert.ok((await beginProcessing(f.db, job)).busy);
+  assert.equal(await finishProcessing(f.db, job, first.token, { processingStage: "RETRYING" }, null), true);
   assert.equal((await f.db.processingJob.findUniqueOrThrow({ where: { id: id2 } })).attempts, 1);
-  assert.equal(await beginProcessing(f.db, job), true);
-  assert.equal(await finishProcessing(f.db, job, { status: "READY", errorMessage: null }, "COMPLETED", 2), true);
+  const second = await beginProcessing(f.db, job);
+  assert.ok(second.token);
+  assert.equal(await finishProcessing(f.db, job, first.token, { status: "READY" }, "COMPLETED"), false);
+  assert.equal(await finishProcessing(f.db, job, second.token, { status: "READY", errorMessage: null }, "COMPLETED"), true);
   const row = await f.db.video.findUniqueOrThrow({ where: { id: video.id } });
   assert.equal(row.processingGeneration, 2);
   assert.equal(row.visibility, "UNLISTED");
@@ -715,4 +727,163 @@ test("concurrent dispatchers adopt a legacy queued video only once", options, as
   assert.equal((await f.queue.getWaiting()).filter((job) => job.id === rows[0].id).length, 1);
   assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: existing.id } })).processingGeneration, 0);
   assert.equal(await f.db.processingJob.count({ where: { videoId: existing.id } }), 0);
+});
+
+const { execFile } = require("node:child_process");
+const runMedia = require("node:util").promisify(execFile);
+const ffmpeg = process.env.MEDIAFLOW_TEST_FFMPEG_PATH;
+const workerOptions = { ...options, timeout: 150_000,
+  skip: options.skip || (!ffmpeg && "Set MEDIAFLOW_TEST_FFMPEG_PATH for worker verification") };
+
+async function startWorker(t, env) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "mediaflow-worker-test-"));
+  const proc = spawn(process.execPath, [path.resolve(__dirname, "../../worker.js")], {
+    cwd, windowsHide: true, stdio: "ignore",
+    env: { ...env, WORKER_PORT: "0", FFMPEG_PATH: ffmpeg, TMP: cwd, TEMP: cwd, TMPDIR: cwd,
+      SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, NODE_ENV: "test" },
+  });
+  const closed = once(proc, "close");
+  async function stop() {
+    if (!proc.killed) proc.kill("SIGKILL");
+    await closed;
+  }
+  t.after(async () => {
+    await stop();
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+  });
+  return stop;
+}
+
+async function submitMedia(f, visibility, audio) {
+  const args = ["-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=25"];
+  if (audio) args.push("-f", "lavfi", "-i", "sine=frequency=440", "-c:a", "aac");
+  const { stdout: body } = await runMedia(ffmpeg, [...args, "-t", "2", "-c:v", "libx264",
+    "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"], { encoding: "buffer" });
+  const info = uploadInfo(body.length);
+  if (visibility === "PUBLIC") {
+    const image = await runMedia(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=s=160x90",
+      "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"], { encoding: "buffer" });
+    info.thumbnailBase64 = "data:image/png;base64," + image.stdout.toString("base64");
+  }
+  const upload = await initialize(f, info);
+  const put = await fetch(upload.uploadUrl, { method: "PUT", headers: upload.uploadHeaders, body });
+  assert.equal(put.status, 200);
+  const where = { id: upload.videoId };
+  await f.db.video.update({ where, data: { visibility } });
+  const result = await f.request("/api/videos/upload/complete", f.owner, json({ videoId: upload.videoId }));
+  assert.equal(result.status, 200, result.body);
+  return upload.videoId;
+}
+
+test("production worker recovers after termination and Redis loss and serves playable HLS", workerOptions, async (t) => {
+  const f = await fixtures(t);
+  const stalled = http.createServer(() => {});
+  stalled.listen(0, "127.0.0.1");
+  await once(stalled, "listening");
+  t.after(() => { stalled.closeAllConnections(); stalled.close(); });
+  const stop = await startWorker(t, { ...f.apiEnv, S3_ENDPOINT: "http://127.0.0.1:" + stalled.address().port });
+  const first = await submitMedia(f, "PRIVATE", true);
+  const id = processingJobId(first, 1);
+  const instruction = () => f.db.processingJob.findUniqueOrThrow({ where: { id } });
+  const token = await eventually(async () => (await instruction()).leaseToken);
+  const job = await f.queue.getJob(id);
+  await stop();
+  await (await f.queue.client).del(f.queue.toKey(id) + ":lock");
+  await job.remove();
+  await recoverDispatch(f.db, f.queue);
+  assert.equal(await f.queue.getJob(id), undefined);
+  await f.db.processingJob.update({ where: { id }, data: { leaseExpiresAt: new Date(0) } });
+  assert.equal(await renewLease(f.db, job, token), false);
+  await recoverDispatch(f.db, f.queue);
+  const recovered = await eventually(() => f.queue.getJob(id));
+  assert.equal(recovered.opts.attempts, 2);
+  await startWorker(t, f.apiEnv);
+  for (const visibility of ["PRIVATE", "PUBLIC", "UNLISTED"]) {
+    const videoId = visibility === "PRIVATE" ? first : await submitMedia(f, visibility, false);
+    const video = await eventually(async () => {
+      const row = await f.db.video.findUniqueOrThrow({ where: { id: videoId } });
+      assert.equal(row.errorMessage, null, row.processingStage);
+      return row.status === "READY" && row;
+    });
+    assert.equal(video.visibility, visibility);
+    assert.ok(video.masterPlaylist.startsWith("videos/" + videoId + "/g1/"));
+    const base = "/api/videos/media/" + videoId + "/";
+    assert.equal((await f.request(base + "thumbnail", f.owner)).status, 200);
+    assert.equal((await f.request(base + "master.m3u8")).status, visibility === "PRIVATE" ? 404 : 200);
+    const headers = visibility === "PRIVATE" ? ["-headers", "Authorization: " + f.auth(f.owner) + "\r\n"] : [];
+    await runMedia(ffmpeg, ["-v", "error", "-xerror", ...headers, "-i", f.origin + base + "master.m3u8",
+      "-map", "0:v:0", ...(visibility === "PRIVATE" ? ["-map", "0:a:0"] : []), "-f", "null", "-"], { timeout: 15000 });
+  }
+  const row = await instruction();
+  assert.equal(row.attempts, 2);
+  assert.equal(row.status, "COMPLETED");
+  assert.equal(new Set(row.metadata.prefixes).size, 2);
+});
+
+test("concurrent claims, expired owners and cancellation are fenced across attempts", options, async (t) => {
+  const f = await fixtures(t);
+  const video = await f.addVideo("PRIVATE", { status: "PROCESSING_FAILED" });
+  const response = await f.request("/api/videos/" + video.id + "/retry-processing", f.owner, json({}));
+  assert.equal(response.status, 200);
+  const id = processingJobId(video.id, 2);
+  const job = await eventually(() => f.queue.getJob(id));
+  const claims = await Promise.all([beginProcessing(f.db, job), beginProcessing(f.db, job)]);
+  assert.equal(claims.filter((claim) => claim.busy).length, 1);
+  const first = claims.find((claim) => claim.token);
+  await f.db.processingJob.update({ where: { id }, data: { leaseExpiresAt: new Date(0) } });
+  const second = await beginProcessing(f.db, job);
+  assert.ok(second.token);
+  assert.notEqual(first.prefix, second.prefix);
+  assert.equal(await renewLease(f.db, job, first.token, "UPLOAD"), false);
+  assert.equal(await finishProcessing(f.db, job, first.token, { status: "READY" }, "COMPLETED"), false);
+  assert.equal((await f.request("/api/videos/" + video.id + "/cancel", f.owner, json({}))).status, 200);
+  assert.equal(await finishProcessing(f.db, job, second.token, { status: "READY" }, "COMPLETED"), false);
+  assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: video.id } })).status, "CANCELLED");
+});
+
+test("real media tools reject corruption, conversion failures and a timed-out encode", workerOptions, async (t) => {
+  const { execute } = require("../../queues/workerMedia");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mediaflow-invalid-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const signal = new AbortController().signal;
+  await assert.rejects(execute(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color", "-c:v",
+    "invalid_encoder", "-f", "null", "-"], dir, signal), (error) => error.code !== "ENOENT");
+  await assert.rejects(execute(ffmpeg, ["-v", "error", "-re", "-f", "lavfi", "-i", "color",
+    "-f", "null", "-"], dir, signal, 500), (error) => error.killed || error.signal === "SIGKILL");
+
+  const f = await fixtures(t);
+  const video = await f.addVideo("PRIVATE", { status: "PROCESSING_FAILED", mimeType: "video/mp4",
+    fileSize: "128", masterPlaylist: null, thumbnailUrl: null });
+  await f.object(f.raw, video.originalFileUrl, Buffer.alloc(128), "video/mp4");
+  const result = await f.request("/api/videos/" + video.id + "/retry-processing", f.owner, json({}));
+  assert.equal(result.status, 200);
+  const id = processingJobId(video.id, 2);
+  await eventually(() => f.queue.getJob(id));
+  const stop = await startWorker(t, f.apiEnv);
+  await eventually(async () => (await f.db.processingJob.findUniqueOrThrow({ where: { id } })).attempts > 0);
+  await eventually(async () => (await f.db.video.findUniqueOrThrow({ where: { id: video.id } })).processingStage === "RETRYING");
+  await stop();
+  assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: video.id } })).masterPlaylist, null);
+});
+
+test("a MinIO write conflict leaves a partial attempt unpublished", options, async (t) => {
+  const { upload } = require("../../queues/workerMedia");
+  const f = await fixtures(t);
+  const video = await f.addVideo("PRIVATE", { status: "PROCESSING_FAILED", masterPlaylist: null });
+  const prefix = "videos/" + video.id + "/g1/" + randomUUID() + "/";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mediaflow-conflict-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const files = ["stream_0_000.ts", "stream_0.m3u8", "master.m3u8"];
+  for (const name of files) fs.writeFileSync(path.join(dir, name), "fixture");
+  await f.object(f.processed, prefix + files[1], "original", "application/vnd.apple.mpegurl");
+  // MinIO closes the failing conditional PUT connection. Inspect via the independent fixture client.
+  const writer = new S3Client({
+    endpoint: f.endpoint, region: "us-east-1", forcePathStyle: true, maxAttempts: 1,
+    credentials: { accessKeyId: MEDIAFLOW_TEST_S3_ACCESS_KEY, secretAccessKey: MEDIAFLOW_TEST_S3_SECRET_KEY },
+  });
+  t.after(() => writer.destroy());
+  await assert.rejects(upload(writer, f.processed, dir, prefix, files, new AbortController().signal),
+    (error) => error.$metadata?.httpStatusCode === 412);
+  const list = await f.s3.send(new ListObjectsV2Command({ Bucket: f.processed, Prefix: prefix }));
+  assert.deepEqual(list.Contents.map((entry) => entry.Key).sort(), files.slice(0, 2).map((name) => prefix + name).sort());
 });

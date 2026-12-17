@@ -4,408 +4,64 @@ const {
   transcodeDuration,
   failedJobsCounter,
   completedJobsCounter,
-  jobQueueGauge,
 } = require("./metrics");
+const { Worker, DelayedError } = require("bullmq");
+const prisma = require("./lib/prisma");
+const { s3 } = require("./config/s3");
+const { publishVideoUpdate } = require("./redis/publisher");
+const { getRedisConnection, reportRedisError } = require("./config/redis");
+const { beginProcessing, renewLease, finishProcessing, LEASE_MS } = require("./queues/processingJobs");
+const { processMedia } = require("./queues/workerMedia");
 
-
-  const { Worker } = require("bullmq");
-  const { PrismaClient } = require("@prisma/client");
-  const { S3Client, GetObjectCommand, PutObjectCommand } = require("@aws-sdk/client-s3");
-  const { exec } = require("child_process");
-  const { promisify } = require("util");
-  const fs = require("fs");
-  const path = require("path");
-  const os = require("os");
-  const { Readable } = require("stream");
-  const ffmpeg = require("fluent-ffmpeg");
-  const { publishVideoUpdate } = require("./redis/publisher");
-  const { getRedisConnection, reportRedisError } = require("./config/redis");
-  const { currentVideo: currentGeneration, beginProcessing, finishProcessing } = require("./queues/processingJobs");
-
-  const execPromise = promisify(exec);
-  const prisma = new PrismaClient();
-
-  // S3 CLIENT
-  const {s3}  = require("./config/s3");
-  // TEMP DIRECTORY (CROSS-PLATFORM)
-  const BASE_TEMP_DIR = path.join(os.tmpdir(), "yt-worker");
-  if (!fs.existsSync(BASE_TEMP_DIR)) {
-    fs.mkdirSync(BASE_TEMP_DIR, { recursive: true });
+async function processVideo(job, lock) {
+  const lease = await beginProcessing(prisma, job);
+  if (!lease) return;
+  if (lease.busy) {
+    await job.moveToDelayed(Date.now() + 5000, lock);
+    throw new DelayedError();
   }
-
-  // GET VIDEO DURATION HELPER WITH EXTENSIVE LOGGING
-  // const getVideoDuration = (filePath) => {
-  //   return new Promise((resolve, reject) => {
-  //     console.log(` [DURATION] Starting ffprobe on: ${filePath}`);
-  //     console.log(` [DURATION] File exists: ${fs.existsSync(filePath)}`);
-      
-  //     if (fs.existsSync(filePath)) {
-  //       const stats = fs.statSync(filePath);
-  //       console.log(` [DURATION] File size: ${stats.size} bytes`);
-  //     }
-      
-  //     ffmpeg.ffprobe(filePath, (err, metadata) => {
-  //       if (err) {
-  //         console.error(` [DURATION] ffprobe error:`, err);
-  //         return reject(err);
-  //       }
-        
-  //       console.log(`[DURATION] Metadata received:`, JSON.stringify(metadata, null, 2));
-        
-  //       if (!metadata || !metadata.format || !metadata.format.duration) {
-  //         console.error(` [DURATION] Missing duration in metadata`);
-  //         return reject(new Error("Duration not found in metadata"));
-  //       }
-        
-  //       const duration = Math.floor(metadata.format.duration);
-  //       console.log(`[DURATION] Extracted duration: ${duration} seconds`);
-  //       resolve(duration);
-  //     });
-  //   });
-  // };
-const getVideoMetadata = (filePath) => {
-  return new Promise((resolve, reject) => {
-    ffmpeg.ffprobe(filePath, (err, metadata) => {
-      if (err) return reject(err);
-      const duration = Math.floor(metadata.format.duration);
-      const hasAudio = metadata.streams.some(s => s.codec_type === 'audio');
-      resolve({ duration, hasAudio });
+  const { userId, videoId } = job.data;
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3 * 3600_000)]);
+  async function refresh(stage, progress) {
+    if (!await renewLease(prisma, job, lease.token, stage)) throw new Error("Lease lost");
+    if (stage) void publishVideoUpdate(userId, videoId, {
+      status: "PROCESSING", processingStage: stage, processingProgress: progress,
     });
-  });
-};
-  // GENERATE THUMBNAIL HELPER
-  const generateThumbnail = (inputPath, outputPath) => {
-    return new Promise((resolve, reject) => {
-      console.log(` [FFMPEG] Starting thumbnail generation...`);
-      console.log(` [FFMPEG] Input: ${inputPath}`);
-      console.log(` [FFMPEG] Output: ${outputPath}`);
-      console.log(` [FFMPEG] Output dir: ${path.dirname(outputPath)}`);
-      
-      // Ensure output directory exists
-      const outputDir = path.dirname(outputPath);
-      if (!fs.existsSync(outputDir)) {
-        console.log(` [FFMPEG] Creating output directory: ${outputDir}`);
-        fs.mkdirSync(outputDir, { recursive: true });
-      }
-      
-      ffmpeg(inputPath)
-        .screenshots({
-          timestamps: ["10%"],
-          filename: path.basename(outputPath),
-          folder: path.dirname(outputPath),
-          size: "1280x720",
-        })
-        .on("start", (commandLine) => {
-          console.log(` [FFMPEG] Command: ${commandLine}`);
-        })
-        .on("end", () => {
-          console.log(` [FFMPEG] Thumbnail generation completed`);
-          resolve();
-        })
-        .on("error", (err) => {
-          console.error(` [FFMPEG] Thumbnail generation error:`, err);
-          reject(err);
-        });
-    });
-  };
-
-  // WORKER
-  const worker = new Worker(
-    "video-processing",
-    async (job) => {
-      const { videoId, userId, s3Key } = job.data;
-      if (!await beginProcessing(prisma, job)) return;
-      console.log(`Processing video: ${videoId}`);
-      logger.info({ event: "job_started", videoId, userId });
-
-      console.log(`S3 Key: ${s3Key}`);
-
-      const localInput = path.join(BASE_TEMP_DIR, `${job.id}-input.mp4`);
-      const outputDir = path.join(BASE_TEMP_DIR, job.id);
-      const thumbnailPath = path.join(BASE_TEMP_DIR, `${job.id}-thumb.jpg`);
-      let videoDuration = null;
-
-      try {
-        // DOWNLOAD FROM S3
-        console.log(`Downloading video from S3...`);
-        const rawObject = await s3.send(
-          new GetObjectCommand({
-            Bucket: process.env.S3_RAW_BUCKET,
-            Key: s3Key,
-          })
-        );
-
-        await new Promise((resolve, reject) => {
-          const writeStream = fs.createWriteStream(localInput);
-          Readable.from(rawObject.Body).pipe(writeStream);
-          writeStream.on("finish", resolve);
-          writeStream.on("error", reject);
-        });
-
-        console.log(`Downloaded to ${localInput}`);
-
-  publishVideoUpdate(userId, videoId, {
-    status: "PROCESSING", processingStage: "DOWNLOAD",
-    processingProgress: 20
-  });
-        // --------------------
-        // THUMBNAIL GENERATION
-        // --------------------
-        console.log(" [THUMBNAIL] Starting thumbnail check...");
-
-        // Re-check if thumbnail was already generated (in case of retries)
-        const currentVideo = await prisma.video.findUnique({
-          where: { id: videoId },
-          select: { thumbnailUrl: true }
-        });
-
-        console.log(` [THUMBNAIL] Current thumbnailUrl in DB: ${currentVideo.thumbnailUrl}`);
-
-        if (!currentVideo.thumbnailUrl) {
-          console.log(" [THUMBNAIL] No thumbnail found — generating...");
-          
-          try {
-            // Generate thumbnail
-            console.log(` [THUMBNAIL] Generating thumbnail from: ${localInput}`);
-            console.log(` [THUMBNAIL] Output path: ${thumbnailPath}`);
-            
-            await generateThumbnail(localInput, thumbnailPath);
-            
-            // Verify thumbnail file was created
-            if (!fs.existsSync(thumbnailPath)) {
-              throw new Error(`Thumbnail file not created at ${thumbnailPath}`);
-            }
-            
-            const thumbStats = fs.statSync(thumbnailPath);
-            console.log(` [THUMBNAIL] Thumbnail created, size: ${thumbStats.size} bytes`);
-            
-            // Read thumbnail
-            const thumbBuffer = fs.readFileSync(thumbnailPath);
-            console.log(` [THUMBNAIL] Thumbnail buffer size: ${thumbBuffer.length} bytes`);
-            
-            const thumbKey = `thumbnails/${videoId}.jpg`;
-            console.log(` [THUMBNAIL] Uploading to S3 with key: ${thumbKey}`);
-            console.log(`[THUMBNAIL] Bucket: ${process.env.S3_PROCESSED_BUCKET}`);
-            
-            // Upload to S3
-            const uploadResult = await s3.send(
-              new PutObjectCommand({
-                Bucket: process.env.S3_PROCESSED_BUCKET,
-                Key: thumbKey,
-                Body: thumbBuffer,
-                ContentType: "image/jpeg",
-              })
-            );
-            
-            const { getPublicStorageUrl } = require("./config/storageUrl");
-            const thumbUrl = getPublicStorageUrl(process.env.S3_PROCESSED_BUCKET, thumbKey);
-
-            const updateResult = await prisma.video.update({
-              where: currentGeneration(job),
-              data: { thumbnailUrl: thumbUrl },
-            });
-            
-            console.log(` [THUMBNAIL] Database updated with thumbnailUrl: ${updateResult.thumbnailUrl}`);
-            console.log(" [THUMBNAIL] Thumbnail generated & uploaded successfully");
-            
-          } catch (thumbnailError) {
-            console.error(` [THUMBNAIL] Failed to generate/upload thumbnail:`, thumbnailError);
-            console.error(` [THUMBNAIL] Error stack:`, thumbnailError.stack);
-            // Don't throw - continue processing without thumbnail
-          }
-        } else {
-          console.log(` [THUMBNAIL] Thumbnail already exists: ${currentVideo.thumbnailUrl}`);
-        }
-
-        // --------------------
-        // EXTRACT DURATION WITH DETAILED LOGGING
-        // --------------------
-        console.log(`\n========== DURATION EXTRACTION START ==========`);
-        
-         let hasAudio = false;
-        try {
-          // videoDuration = await getVideoDuration(localInput);
-const { duration: videoDuration2, hasAudio: _hasAudio } = await getVideoMetadata(localInput);
-videoDuration = videoDuration2;
-hasAudio = _hasAudio;
-          console.log(` [MAIN] Video duration captured: ${videoDuration}s`);
-          console.log(` [MAIN] Duration type: ${typeof videoDuration}`);
-          console.log(` [MAIN] Duration value check: ${videoDuration !== null && videoDuration !== undefined ? 'VALID' : 'INVALID'}`);
-          
-          // Update database with duration
-          console.log(` [DB] Updating database with duration: ${videoDuration}`);
-          const updateResult = await prisma.video.update({
-            where: currentGeneration(job),
-            data: { duration: videoDuration },
-          });
-          console.log(` [DB] Update result - duration field: ${updateResult.duration}`);
-          
-          // Verify the update
-          const verifyVideo = await prisma.video.findUnique({
-            where: { id: videoId },
-            select: { id: true, duration: true }
-          });
-          console.log(` [DB VERIFY] Duration in database after update: ${verifyVideo.duration}`);
-          
-        } catch (durationError) {
-          console.error(` [DURATION] Failed to extract duration:`, durationError);
-          console.error(` [DURATION] Error stack:`, durationError.stack);
-          // Don't throw - continue processing without duration
-          videoDuration = null;
-        }
-        
-        console.log(`========== DURATION EXTRACTION END ==========\n`);
-
-        // CREATE OUTPUT DIR
-        if (!fs.existsSync(outputDir)) {
-          fs.mkdirSync(outputDir, { recursive: true });
-        }
-const endTranscode = transcodeDuration.startTimer();
-
-        // TRANSCODE (HLS)
-        await prisma.video.update({
-          where: currentGeneration(job),
-          data: { processingStage: "TRANSCODE" },
-        });
-
-        console.log(`Transcoding video with FFmpeg...`);
-const audioMaps    = hasAudio ? `-map 0:a -map 0:a` : ``;
-const audioCodec   = hasAudio ? `-c:a aac -b:a 128k -ac 2` : ``;
-const varStreamMap = hasAudio ? `v:0,a:0 v:1,a:1` : `v:0 v:1`;
-
-const ffmpegCommand = `ffmpeg -y -i "${localInput}" \
-    -map 0:v -map 0:v ${audioMaps} \
-    -c:v libx264 -crf 22 \
-    -filter:v:0 scale=640:360 -maxrate:v:0 800k -bufsize:v:0 1200k \
-    -filter:v:1 scale=1280:720 -maxrate:v:1 2800k -bufsize:v:1 4200k \
-    ${audioCodec} \
-    -var_stream_map "${varStreamMap}" \
-    -master_pl_name master.m3u8 \
-    -f hls -hls_time 6 -hls_playlist_type vod \
-    -hls_segment_filename "${outputDir}/stream_%v_%03d.ts" \
-    "${outputDir}/stream_%v.m3u8"`;
-        await execPromise(ffmpegCommand);
-
-        const generatedFiles = fs.readdirSync(outputDir);
-        console.log(" Generated files:", generatedFiles);
-
-        if (generatedFiles.length === 0) {
-          throw new Error("FFmpeg produced no output files");
-        }
-
-        console.log(`Transcoding complete`);
-
-        // UPLOAD PROCESSED FILES
-        await prisma.video.update({
-          where: currentGeneration(job),
-          data: { processingStage: "UPLOAD" },
-        });
-
-        console.log(`Uploading HLS files to S3...`);
-        const files = fs.readdirSync(outputDir);
-        for (const file of files) {
-          const filePath = path.join(outputDir, file);
-          const fileBody = fs.readFileSync(filePath);
-          await s3.send(
-            new PutObjectCommand({
-              Bucket: process.env.S3_PROCESSED_BUCKET,
-              Key: `videos/${videoId}/${file}`,
-              Body: fileBody,
-              ContentType: file.endsWith(".m3u8")
-                ? "application/vnd.apple.mpegurl"
-                : "video/mp2t",
-            })
-          );
-        }
-
-        console.log(`Uploaded ${files.length} files`);
-endTranscode();
-
-  publishVideoUpdate(userId, videoId, {
-    status: "PROCESSING", processingStage: "TRANSCODE",
-    processingProgress: 70
-  });
-        // UPDATE STATUS READY
-        console.log(`\n========== FINAL UPDATE START ==========`);
-        console.log(` [FINAL] Duration value being set: ${videoDuration}`);
-        console.log(` [FINAL] Duration type: ${typeof videoDuration}`);
-        
-        const published = await finishProcessing(prisma, job, {
-            status: "READY",
-            processingStage: "FINALIZE",
-            masterPlaylist: `videos/${videoId}/master.m3u8`,
-            duration: videoDuration,
-            errorMessage: null,
-        }, "COMPLETED", job.attemptsMade + 1);
-        if (!published) return;
-        
-        console.log(` [FINAL] Final update result - duration: ${videoDuration}`);
-        
-        // Final verification
-        const finalVerify = await prisma.video.findUnique({
-          where: { id: videoId },
-          select: { id: true, duration: true, status: true }
-        });
-        console.log(` [FINAL VERIFY] Video in database:`, finalVerify);
-        console.log(`========== FINAL UPDATE END ==========\n`);
-
-        console.log(`Video ${videoId} READY with duration: ${videoDuration}s`);
-
-        logger.info({ event: "job_completed", videoId, duration: videoDuration });
-
-
-  publishVideoUpdate(userId, videoId, {
-    status: "READY", processingStage: "FINALIZE",
-    processingProgress: 100
-  });
-      } catch (error) {
-        console.error(`Processing failed for ${videoId}:`, error);
-
-
-        logger.error({ event: "job_failed", videoId, error: error.message });
-        // Check if video exists before updating
-        try {
-          const maxAttempts = job.opts?.attempts || 1;
-          const isFinalAttempt = (job.attemptsMade + 1) >= maxAttempts;
-
-          const changed = await finishProcessing(prisma, job, {
-              status: isFinalAttempt ? "PROCESSING_FAILED" : "PROCESSING",
-              processingStage: isFinalAttempt ? "FAILED" : "RETRYING",
-              errorMessage: error.message,
-              processingAttempts: job.attemptsMade + 1,
-              lastProcessedAt: new Date(),
-          }, isFinalAttempt ? "FAILED" : null, job.attemptsMade + 1);
-
-          if (changed) publishVideoUpdate(userId, videoId, {
-            status: isFinalAttempt ? "PROCESSING_FAILED" : "PROCESSING",
-            processingStage: isFinalAttempt ? "FAILED" : "RETRYING",
-            error: error.message,
-            attemptsMade: job.attemptsMade + 1,
-            maxAttempts,
-          });
-      } catch (updateError) {
-        console.error(` Error updating video status:`, updateError.message);
-      }
-      throw error;
-      } finally {
-        // --------------------
-        // CLEANUP
-        // --------------------
-        if (fs.existsSync(thumbnailPath)) fs.unlinkSync(thumbnailPath);
-        if (fs.existsSync(localInput)) fs.unlinkSync(localInput);
-        if (fs.existsSync(outputDir))
-          fs.rmSync(outputDir, { recursive: true, force: true });
-      }
-    },
-    {
-      connection: getRedisConnection("worker"),
-      concurrency: 1,
-      limiter: {
-        max: 5,
-        duration: 60000,
-      },
+  }
+  const timer = setInterval(() => refresh().catch(() => controller.abort()), LEASE_MS / 3);
+  const end = transcodeDuration.startTimer();
+  try {
+    const result = await processMedia(s3, lease, signal, refresh);
+    signal.throwIfAborted();
+    const update = { status: "READY", processingStage: "FINALIZE", processingProgress: 100 };
+    if (await finishProcessing(prisma, job, lease.token, {
+      ...result, status: update.status, processingStage: update.processingStage, errorMessage: null,
+    }, "COMPLETED")) {
+      void publishVideoUpdate(userId, videoId, update);
     }
-  );
+  } catch (error) {
+    const final = lease.attempt >= lease.max || job.attemptsMade + 1 >= job.opts.attempts;
+    const update = {
+      status: final ? "PROCESSING_FAILED" : "PROCESSING",
+      processingStage: final ? "FAILED" : "RETRYING",
+      errorMessage: "Video processing failed",
+    };
+    if (await finishProcessing(prisma, job, lease.token, update, final ? "FAILED" : null)) {
+      void publishVideoUpdate(userId, videoId, { ...update, error: update.errorMessage,
+        attemptsMade: lease.attempt, maxAttempts: lease.max });
+    }
+    logger.error({ event: "processing_failure", videoId, attempt: lease.attempt, code: error.name });
+    throw new Error(update.errorMessage);
+  } finally {
+    clearInterval(timer);
+    end();
+  }
+}
+
+const worker = new Worker("video-processing", processVideo, {
+  connection: getRedisConnection("worker"), concurrency: 1, limiter: { max: 5, duration: 60000 },
+});
 worker.on("error", (error) => reportRedisError("worker", error));
   // --------------------
   // EVENTS

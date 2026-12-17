@@ -1,5 +1,5 @@
 const prisma = require("../lib/prisma");
-const { createProcessingJob, activeStatuses, jobType } = require("./processingJobs");
+const { createProcessingJob, recoverExpired, activeStatuses, jobType } = require("./processingJobs");
 
 async function reconcileInstruction(db, queue, instruction) {
   const video = await db.video.findUnique({ where: { id: instruction.videoId } });
@@ -16,9 +16,12 @@ async function reconcileInstruction(db, queue, instruction) {
   }
 
   let job = await queue.getJob(instruction.id);
+  const data = { videoId: video.id, userId: video.userId, s3Key: video.originalFileUrl,
+    ...(instruction.generation > 0 && { generation: instruction.generation }) };
+  if (instruction.status === "PROCESSING") {
+    if (!await recoverExpired(db, { id: instruction.id, data })) return;
+  }
   if (!job) {
-    // A started generation is left to BullMQ's stalled-job recovery and the worker lease recovery.
-    if (instruction.status === "PROCESSING") return;
     const pending = await db.processingJob.findFirst({
       where: { id: instruction.id, status: "PENDING" }, select: { id: true },
     });
@@ -30,10 +33,8 @@ async function reconcileInstruction(db, queue, instruction) {
       select: { id: true },
     });
     if (!eligible) return;
-    await queue.add("process-video", {
-      videoId: video.id, userId: video.userId, s3Key: video.originalFileUrl, generation: instruction.generation,
-    }, {
-      jobId: instruction.id, attempts: instruction.maxAttempts,
+    await queue.add("process-video", data, {
+      jobId: instruction.id, attempts: Math.max(1, instruction.maxAttempts - instruction.attempts),
       backoff: { type: "exponential", delay: 5000 }, removeOnComplete: false, removeOnFail: false,
     });
     job = await queue.getJob(instruction.id);
@@ -46,13 +47,16 @@ async function reconcileInstruction(db, queue, instruction) {
     // The worker normally records the terminal result itself; handle an interrupted DB update.
     const error = "Processing ended before the result was recorded. Retry processing.";
     await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Video" WHERE id = ${video.id} FOR UPDATE`;
+      const pending = await tx.processingJob.findFirst({ where: { id: instruction.id, status: "PENDING" } });
+      if (!pending) return;
       const changed = await tx.video.updateMany({
         where: { id: video.id, processingGeneration: instruction.generation, status: "PROCESSING" },
         data: { status: "PROCESSING_FAILED", processingStage: "FAILED",
-          processingAttempts: job.attemptsMade, errorMessage: error },
+          processingAttempts: Math.max(instruction.attempts, job.attemptsMade), errorMessage: error },
       });
       if (changed.count) await tx.processingJob.updateMany({
-        where, data: { status: "FAILED", attempts: job.attemptsMade, error,
+        where, data: { status: "FAILED", attempts: Math.max(instruction.attempts, job.attemptsMade), error,
           completedAt: new Date(), dispatchedAt: instruction.dispatchedAt ?? new Date() },
       });
     });
@@ -70,6 +74,8 @@ async function recoverLegacyQueued(db, queue) {
     orderBy: { id: "asc" },
   });
   for (const video of videos) {
+    const tracked = await db.processingJob.findUnique({ where: { id: video.id } });
+    if (tracked?.generation === 0) continue;
     const oldJob = await queue.getJob(video.id);
     if (oldJob) {
       if (["completed", "failed"].includes(await oldJob.getState())) {

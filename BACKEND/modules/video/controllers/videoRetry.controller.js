@@ -28,7 +28,10 @@ const retryProcessing = async (req, res) => {
           errorMessage: null, processingStage: "RETRY_QUEUED" },
       });
       if (!changed.count) return false;
-      await createProcessingJob(tx, video, generation);
+      const previous = await tx.processingJob.findFirst({
+        where: { videoId, generation: video.processingGeneration, jobType: "VIDEO_TRANSCODE" },
+      });
+      await createProcessingJob(tx, video, generation, previous?.metadata?.checksum);
       return true;
     });
     if (!committed) {
