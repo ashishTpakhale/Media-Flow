@@ -1,5 +1,7 @@
 const { createHash, randomUUID } = require("node:crypto");
 
+const { enqueueCleanup } = require("./mediaCleanup");
+
 const MAX_AUTOMATIC_ATTEMPTS = 3;
 const MAX_MANUAL_RETRIES = 3;
 const jobType = "VIDEO_TRANSCODE";
@@ -73,6 +75,7 @@ function beginProcessing(db, job) {
       status: "PROCESSING", startedAt: now, attempts: { increment: 1 }, metadata,
       leaseToken: token, leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
     } });
+    await enqueueCleanup(tx, video.id, prefix, { kind: "attempt", prefix, processingId: row.id, token }, LEASE_MS);
     await tx.video.update({ where: { id: video.id }, data: { processingStage: "DOWNLOAD" } });
     return { token, prefix, video, attempt: row.attempts + 1, max: row.maxAttempts, metadata };
   });

@@ -1,5 +1,6 @@
 const { randomUUID } = require("node:crypto");
-const { DeleteObjectCommand, PutObjectCommand } = require("@aws-sdk/client-s3");
+const { PutObjectCommand } = require("@aws-sdk/client-s3");
+const { enqueueCleanup } = require("../../../queues/mediaCleanup");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const prisma = require("../../../lib/prisma");
 const { s3 } = require("../../../config/s3");
@@ -40,6 +41,7 @@ function thumbnailInput(req) {
 
 async function createUpload(req, res) {
   let storedThumbnail;
+  let candidate;
   try {
     const { title, description, originalName, mime, bytes, type } = uploadMetadata(req.body || {});
     const image = thumbnailInput(req);
@@ -59,31 +61,34 @@ async function createUpload(req, res) {
 
     if (image) {
       const key = "thumbnails/" + videoId + ".jpg";
+      candidate = await enqueueCleanup(prisma, videoId, key, { kind: "thumbnail", key }, 60000);
       await s3.send(new PutObjectCommand({
         Bucket: imageBucket, Key: key, Body: image.buffer, ContentType: image.type,
       }), { abortSignal: AbortSignal.timeout(15_000) });
       storedThumbnail = { Bucket: imageBucket, Key: key };
     }
 
-    await prisma.video.create({ data: {
-      id: videoId, userId: req.user.id, title, description, originalName, mimeType: mime,
-      status: "UPLOADING", visibility: "PRIVATE", originalFileUrl: s3Key, fileSize: String(bytes),
-      thumbnailUrl: storedThumbnail?.Key ?? null,
-      uploadSession: { create: {
-        id: sessionId, tempPath: staging, totalChunks: 1,
-        chunkSize: BigInt(bytes), totalSize: BigInt(bytes), status: "IN_PROGRESS",
-      } },
-    } });
+    await prisma.$transaction(async tx => {
+      if (candidate) {
+        const reserved = await tx.processingJob.deleteMany({ where: { id: candidate.id, status: "PENDING", dispatchedAt: { gt: new Date() } } });
+        if (!reserved.count) throw new Error("Thumbnail reservation expired");
+      }
+      await tx.video.create({ data: {
+        id: videoId, userId: req.user.id, title, description, originalName, mimeType: mime,
+        status: "UPLOADING", visibility: "PRIVATE", originalFileUrl: s3Key, fileSize: String(bytes),
+        thumbnailUrl: storedThumbnail?.Key ?? null,
+        uploadSession: { create: {
+          id: sessionId, tempPath: staging, totalChunks: 1,
+          chunkSize: BigInt(bytes), totalSize: BigInt(bytes), status: "IN_PROGRESS",
+        } },
+      } });
+    });
     return res.json({ videoId, uploadUrl, s3Key: staging, uploadHeaders: { "Content-Type": mime } });
   } catch (error) {
-    if (storedThumbnail) {
-      await s3.send(new DeleteObjectCommand(storedThumbnail), { abortSignal: AbortSignal.timeout(5_000) })
-        .catch(() => console.warn("Upload thumbnail cleanup failed"));
-    }
     if (error instanceof UploadError) return res.status(error.status).json({ message: error.message });
     console.warn("Upload initialization failed");
     return res.status(503).json({ message: "Could not initialize the upload. Try again." });
   }
 }
 
-module.exports = { createUpload };
+module.exports = { createUpload, thumbnailInput };

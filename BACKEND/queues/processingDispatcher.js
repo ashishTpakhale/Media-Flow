@@ -120,6 +120,8 @@ async function recoverDispatch(db, queue) {
 
 function startProcessingDispatcher() {
   const { videoQueue } = require("./videoQueue");
+  const { startCleanup } = require("./mediaCleanup");
+  startCleanup(prisma, require("../config/s3").s3);
   let running = false;
   async function tick() {
     if (running) return;

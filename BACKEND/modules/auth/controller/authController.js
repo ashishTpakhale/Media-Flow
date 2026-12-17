@@ -205,15 +205,23 @@ const aboutme = async (req, res) => {
 
 const deleteUser = async (req, res) => {
   try {
-    await prisma.user.delete({
-      where: { id: req.user.id },
-    });
+    const { retireVideo, enqueueCleanup } = require("../../../queues/mediaCleanup");
+    await prisma.$transaction(async tx => {
+      const id = req.user.id;
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${id} FOR UPDATE`;
+      const user = await tx.user.findUnique({ where: { id } });
+      if (!user) return;
+      const videos = await tx.video.findMany({ where: { userId: id }, select: { id: true }, orderBy: { id: "asc" } });
+      for (const video of videos) await retireVideo(tx, video.id, id, true);
+      await enqueueCleanup(tx, id, "account", { kind: "account" });
+      await tx.user.delete({ where: { id } });
+    }, { timeout: 60000 });
 
     return res.json({
       message: "User deleted successfully",
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    return res.status(503).json({ message: "Could not delete account. Try again." });
   }
 };
 const getMyUploadedVideos = async (req, res) => {

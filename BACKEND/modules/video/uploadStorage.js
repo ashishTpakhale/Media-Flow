@@ -1,6 +1,6 @@
 const { createReadStream } = require("node:fs");
 const { addAbortSignal } = require("node:stream");
-const { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand } = require("@aws-sdk/client-s3");
+const { GetObjectCommand, HeadObjectCommand, PutObjectCommand } = require("@aws-sdk/client-s3");
 const { s3 } = require("../../config/s3");
 const { UploadError, mimeHeader, withUploadFile, spoolUpload, verifyVideoFile } = require("./uploadPolicy");
 
@@ -66,10 +66,4 @@ async function sealUpload(plan, signal) {
   }
 }
 
-async function removeRawObject(key) {
-  if (!key) return;
-  await s3.send(new DeleteObjectCommand({ Bucket: process.env.S3_RAW_BUCKET, Key: key }),
-    { abortSignal: AbortSignal.timeout(5_000) }).catch(() => console.warn("Upload object cleanup failed"));
-}
-
-module.exports = { sealUpload, removeRawObject };
+module.exports = { sealUpload };

@@ -1,8 +1,9 @@
 const prisma = require("../../../lib/prisma");
+const { enqueueCleanup } = require("../../../queues/mediaCleanup");
 const { createProcessingJob } = require("../../../queues/processingJobs");
 const { emitVideoUpdate } = require("../../../websocket");
 const { UploadError, uploadPlan, TRANSFER_TIMEOUT_MS, UPLOAD_SESSION_MS } = require("../uploadPolicy");
-const { sealUpload, removeRawObject } = require("../uploadStorage");
+const { sealUpload } = require("../uploadStorage");
 
 const VERIFIED = "UPLOAD_VERIFIED";
 
@@ -64,17 +65,16 @@ async function completeUpload(req, res) {
       const committed = { ...video, status: "PROCESSING", processingStage: VERIFIED,
         originalFileUrl: plan.canonical, processingGeneration: video.processingGeneration + 1 };
       await createProcessingJob(tx, committed, committed.processingGeneration, checksum);
+      await enqueueCleanup(tx, videoId, "staging", { kind: "staging", key: plan.staging });
       return committed;
     });
 
     if (updated) {
       // Report the committed upload transition. The worker publishes its own stages.
       emitVideoUpdate(userId, videoId, { status: "PROCESSING", uploadProgress: 100 });
-      await removeRawObject(plan.staging);
       return await acknowledgeUpload(res, updated);
     }
     const latest = await loadUpload(videoId, userId);
-    if (!latest || ["CANCELLED", "DELETED"].includes(latest.status)) await removeRawObject(plan.canonical);
     return await acknowledgeUpload(res, latest);
   } catch (error) {
     if (res.destroyed || res.headersSent) return;

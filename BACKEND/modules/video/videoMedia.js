@@ -35,7 +35,7 @@ function thumbnailKey(video, bucket) {
   if (master && attemptMaster.test(master.slice(("videos/" + video.id + "/").length)) &&
       key === master.replace(/master\.m3u8$/, "thumbnail.jpg")) return key;
   const prefix = "thumbnails/" + video.id;
-  return key?.startsWith(prefix) && /^(?:-\d+)?\.jpg$/.test(key.slice(prefix.length)) ? key : null;
+  return key?.startsWith(prefix) && /^(?:-(?:\d+|[a-f0-9-]{36}))?\.jpg$/.test(key.slice(prefix.length)) ? key : null;
 }
 
 function validatePlaylist(text) {
