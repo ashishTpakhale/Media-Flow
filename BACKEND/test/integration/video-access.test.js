@@ -40,7 +40,7 @@ async function startApi(t, env) {
   const cwd = fs.mkdtempSync(path.join(tempParent, "mediaflow-access-"));
   const proc = spawn(process.execPath, [path.resolve(__dirname, "../../server.js")], {
     cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...env, PORT: String(port), BACKEND_URL: origin, CLIENT_URL: origin,
+    env: { ...env, PORT: String(port), BACKEND_URL: origin, CLIENT_URL: env.CLIENT_URL || origin,
       NODE_ENV: "test", SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
   });
   const closed = once(proc, "close");
@@ -69,7 +69,7 @@ async function startApi(t, env) {
   assert.fail("Fixture API did not start: " + logs);
 }
 
-async function fixtures(t, apiStorage, apiRedis) {
+async function fixtures(t, apiStorage, apiRedis, browserOrigin) {
   const database = loopback(MEDIAFLOW_TEST_POSTGRES_URL, ["postgresql:", "postgres:"]);
   const redisUrl = loopback(MEDIAFLOW_TEST_REDIS_URL, ["redis:"]);
   const endpoint = loopback(MEDIAFLOW_TEST_S3_ENDPOINT, ["http:", "https:"]);
@@ -123,7 +123,7 @@ async function fixtures(t, apiStorage, apiRedis) {
     return "Bearer " + jwt.sign({ id }, secret, { expiresIn: 120 });
   }
   const apiEnv = {
-    DATABASE_URL: database, REDIS_URL: apiRedis || redisUrl, JWT_SECRET: secret,
+    DATABASE_URL: database, REDIS_URL: apiRedis || redisUrl, JWT_SECRET: secret, CLIENT_URL: browserOrigin,
     S3_ENDPOINT: apiStorage ? loopback(apiStorage, ["http:", "https:"]) : endpoint, S3_REGION: "us-east-1",
     FFPROBE_PATH: process.env.MEDIAFLOW_TEST_FFPROBE_PATH,
     S3_ACCESS_KEY: MEDIAFLOW_TEST_S3_ACCESS_KEY, S3_SECRET_KEY: MEDIAFLOW_TEST_S3_SECRET_KEY,
@@ -176,7 +176,7 @@ async function fixtures(t, apiStorage, apiRedis) {
   }
 
   return { db, addVideo, object, request, cache, owner, other, origin: api.origin, raw, processed, endpoint,
-    auth, trackUpload, s3, queue, restart, apiEnv };
+    auth, trackUpload, s3, queue, redis, restart, apiEnv };
 }
 
 async function eventually(read) {
@@ -1118,4 +1118,238 @@ test("concurrent cancellation, retry and deletion converge on a durable deleted 
   assert.equal(await f.db.video.findUnique({ where: { id: video.id } }), null);
   assert.ok(await f.db.processingJob.findUnique({ where: { id: cleanupId(video.id, "all") } }));
   assert.equal((await f.request(base, f.owner)).status, 404);
+});
+
+test("owner status is private, publishing is explicit and feed cursors preserve tied rows", options, async t => {
+  const f = await fixtures(t);
+  const ownerOnly = await f.addVideo("PRIVATE", { status: "PROCESSING", processingGeneration: 2, processingAttempts: 1 });
+  const status = "/api/videos/" + ownerOnly.id + "/status";
+  assert.equal((await f.request(status)).status, 401);
+  assert.equal((await f.request(status, f.other)).status, 404);
+  const snapshot = JSON.parse((await f.request(status, f.owner)).body).video;
+  assert.equal(snapshot.processingGeneration, 2);
+  assert.equal(snapshot.processingAttempts, 1);
+  assert.ok(!("originalFileUrl" in snapshot));
+  const publish = await f.addVideo("PRIVATE", { publishedAt: null });
+  assert.equal((await f.request("/api/videos/" + publish.id, f.owner, json({ visibility: "PUBLIC" }, "PUT"))).status, 200);
+  assert.ok((await f.db.video.findUniqueOrThrow({ where: { id: publish.id } })).publishedAt);
+
+  const time = new Date("2025-01-01T00:00:00.000Z");
+  const videos = await Promise.all(Array.from({ length: 23 }, (_, index) =>
+    f.addVideo("PUBLIC", { title: "Page " + index, createdAt: time })));
+  await f.addVideo("UNLISTED", { createdAt: time });
+  await f.addVideo("PRIVATE", { createdAt: time });
+  const expected = await f.db.video.findMany({ where: { id: { in: videos.map(v => v.id) } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true } });
+  const seen = [];
+  let cursor = null;
+  do {
+    const response = await f.request("/api/feed/home" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+    assert.equal(response.status, 200, response.body);
+    const page = JSON.parse(response.body);
+    seen.push(...page.videos.map(v => v.id));
+    cursor = page.nextCursor;
+    assert.ok(seen.length <= 30);
+  } while (cursor);
+  assert.deepEqual(seen.filter(id => expected.some(v => v.id === id)), expected.map(v => v.id));
+  assert.equal(new Set(seen).size, seen.length);
+  assert.equal((await f.request("/api/feed/home?cursor=bad")).status, 400);
+  const first = JSON.parse((await f.request("/api/feed/home")).body);
+  const anchor = first.videos.at(-1).id;
+  assert.equal((await f.request("/api/videos/" + anchor, f.owner, { method: "DELETE" })).status, 200);
+  const second = JSON.parse((await f.request("/api/feed/home?cursor=" + encodeURIComponent(first.nextCursor))).body);
+  assert.deepEqual(second.videos.map(video => video.id), seen.slice(10, 20));
+
+});
+
+const browserModule = process.env.MEDIAFLOW_TEST_PLAYWRIGHT_MODULE;
+const chromePath = process.env.MEDIAFLOW_TEST_CHROME_PATH;
+const browserOptions = { ...workerOptions, timeout: 240_000,
+  skip: workerOptions.skip || (!browserModule || !chromePath ? "Supply local Playwright and Chromium paths" : false) };
+
+async function serveFrontend(t, api, web) {
+  const frontend = path.resolve(__dirname, "../../../FRONTEND");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mediaflow-browser-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  await runMedia(process.execPath, [path.join(frontend, "node_modules/vite/bin/vite.js"), "build",
+    "--outDir", dir, "--emptyOutDir"], { cwd: frontend, env: { ...process.env, VITE_BASE_URL: api }, timeout: 90000 });
+  const server = http.createServer((req, res) => {
+    const name = new URL(req.url, web).pathname;
+    const file = name.startsWith("/assets/") && !name.includes("..") ? path.join(dir, name.slice(1)) : path.join(dir, "index.html");
+    const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
+    res.setHeader("Content-Type", types[path.extname(file)] || "application/octet-stream");
+    try { res.end(fs.readFileSync(file)); } catch { res.statusCode = 404; res.end(); }
+  });
+  server.listen(Number(new URL(web).port), "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+}
+
+test("browser recovers missed processing events and verifies publishing, owner playback and workflow actions", browserOptions, async t => {
+  const web = loopback(process.env.MEDIAFLOW_TEST_BROWSER_ORIGIN, ["http:"]).replace(/\/$/, "");
+  const f = await fixtures(t, undefined, undefined, web);
+  const password = "fixture-password-2026";
+  await f.db.user.update({ where: { id: f.owner }, data: { passwordHash: await require("bcrypt").hash(password, 10) } });
+  await serveFrontend(t, f.origin, web);
+  const { chromium } = require(path.resolve(browserModule));
+  const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const guest = await browser.newContext();
+  t.after(async () => { await context.close(); await guest.close(); });
+  let socketsBlocked = true;
+  let failSecondary = false;
+  for (const ctx of [context, guest]) {
+    await ctx.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.hostname !== "127.0.0.1" && url.protocol !== "blob:") return route.abort();
+      if (socketsBlocked && url.pathname.startsWith("/socket.io")) return route.abort();
+      if (failSecondary && /\/(?:recommend|likes|comments|subscribers|check)\b/.test(url.pathname)) return route.fulfill({ status: 503, body: "{}" });
+      return route.continue();
+    });
+  }
+  const page = await context.newPage();
+  const guestPage = await guest.newPage();
+  const errors = [];
+  page.on("pageerror", err => errors.push(err.message));
+  page.on("dialog", dialog => dialog.accept());
+  await page.goto(web + "/upload");
+  await page.waitForURL("**/signin");
+  await page.locator("#email").fill(f.owner + "@example.invalid");
+  await page.locator("#password").fill(password);
+  await page.getByRole("button", { name: "Login", exact: true }).click();
+  await page.waitForURL("**/upload");
+
+  await page.locator('input[type="file"]').first().setInputFiles(mediaFixture);
+  await page.getByPlaceholder("Enter video title...").fill("Browser lifecycle fixture");
+  const completion = page.waitForResponse(response => response.url() === f.origin + "/api/videos/upload/complete"
+    && response.request().method() === "POST", { timeout: 25000 });
+  await page.getByRole("button", { name: "Upload Video", exact: true }).click();
+  const completed = await completion;
+  assert.equal(completed.status(), 200);
+  const { videoId } = await completed.json();
+  await f.trackUpload(videoId);
+  await page.getByText(/Waiting for processing|Processing video|Downloading from storage/i).first().waitFor();
+  await page.reload();
+  await page.getByText(/Waiting for processing|Processing video|Downloading from storage/i).first().waitFor();
+  const stop = await startWorker(t, f.apiEnv);
+  await page.getByText("Video uploaded and processed successfully", { exact: true }).waitFor({ timeout: 40000 });
+  assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: videoId } })).visibility, "PRIVATE");
+  socketsBlocked = false;
+  await page.waitForResponse(response => response.url().includes("/socket.io") && response.status() === 200, { timeout: 20000 });
+  const refreshed = page.waitForResponse(response => response.url().endsWith("/" + videoId + "/status"), { timeout: 15000 });
+  await f.redis.publish("video:updates", JSON.stringify({ userId: f.owner, videoId, status: "PROCESSING", processingProgress: 20 }));
+  await refreshed;
+  await page.getByText("Video uploaded and processed successfully", { exact: true }).waitFor();
+
+  const pendingUpload = await initialize(f, uploadInfo(fs.statSync(mediaFixture).size));
+  await f.request("/api/videos/upload/progress/" + pendingUpload.videoId, f.owner, json({ progress: 47 }, "PUT"));
+  await page.evaluate(({ owner, id }) => sessionStorage.setItem("mediaflow:upload:" + owner, id), { owner: f.owner, id: pendingUpload.videoId });
+  await page.reload();
+  await page.getByText("47%", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Finish uploaded file" }).waitFor();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await eventually(async () => (await f.db.video.findUniqueOrThrow({ where: { id: pendingUpload.videoId } })).status === "CANCELLED");
+  const watch = web + "/videos/" + videoId;
+  failSecondary = true;
+  await page.goto(watch);
+  await page.locator("video").waitFor();
+  await page.waitForFunction(() => document.querySelector("video")?.readyState >= 2);
+  await guestPage.goto(watch);
+  await guestPage.getByText("Video not found", { exact: true }).waitFor();
+  failSecondary = false;
+
+  async function openEdit(id, title) {
+    await page.goto(web + "/channel");
+    await page.getByRole("button", { name: "Actions for " + title }).click();
+    await page.getByRole("button", { name: "Edit Details" }).click();
+    await page.locator('select[name="visibility"]').waitFor();
+    assert.ok(await f.db.video.findUnique({ where: { id } }));
+  }
+  for (const visibility of ["public", "unlisted", "private"]) {
+    await openEdit(videoId, "Browser lifecycle fixture");
+    await page.locator('select[name="visibility"]').selectOption(visibility);
+    const updated = page.waitForResponse(response => response.url() === f.origin + "/api/videos/" + videoId
+      && response.request().method() === "PUT");
+    await page.getByRole("button", { name: "Save Changes" }).click();
+    assert.equal((await updated).status(), 200);
+    assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: videoId } })).visibility, visibility.toUpperCase());
+    await guestPage.goto(watch);
+    if (visibility === "private") await guestPage.getByText("Video not found", { exact: true }).waitFor();
+    else await guestPage.waitForFunction(() => document.querySelector("video")?.readyState >= 2);
+  }
+  await openEdit(videoId, "Browser lifecycle fixture");
+  const firstThumbnail = (await f.db.video.findUniqueOrThrow({ where: { id: videoId } })).thumbnailUrl;
+  const { stdout: image } = await runMedia(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=160x90",
+    "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"], { encoding: "buffer" });
+  await page.locator('input[type="file"]').setInputFiles({ name: "replacement.png", mimeType: "image/png", buffer: image });
+  const changed = page.waitForResponse(response => response.url() === f.origin + "/api/thumbnail/" + videoId
+    && response.request().method() === "PUT");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  assert.equal((await changed).status(), 200);
+  assert.notEqual((await f.db.video.findUniqueOrThrow({ where: { id: videoId } })).thumbnailUrl, firstThumbnail);
+
+  await stop();
+  const cancelled = await f.addVideo("PRIVATE", { title: "Browser cancel fixture", status: "PROCESSING", processingStage: "UPLOAD_VERIFIED" });
+  await page.goto(web + "/channel");
+  await page.getByRole("button", { name: "Cancel processing" }).click();
+  await eventually(async () => (await f.db.video.findUniqueOrThrow({ where: { id: cancelled.id } })).status === "CANCELLED");
+  await page.getByRole("button", { name: "Actions for Browser cancel fixture" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByPlaceholder('Type "Browser"').fill("Browser");
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await eventually(async () => !await f.db.video.findUnique({ where: { id: cancelled.id } }));
+
+  const bytes = fs.readFileSync(mediaFixture);
+  const failed = await f.addVideo("PRIVATE", { title: "Browser retry fixture", status: "PROCESSING_FAILED",
+    mimeType: "video/mp4", fileSize: String(bytes.length), thumbnailUrl: null, masterPlaylist: null });
+  await f.object(f.raw, failed.originalFileUrl, bytes, "video/mp4");
+  await page.goto(web + "/channel");
+  await page.getByRole("button", { name: "Retry processing" }).click();
+  await eventually(async () => (await f.db.video.findUniqueOrThrow({ where: { id: failed.id } })).processingGeneration === 2);
+  await startWorker(t, f.apiEnv);
+  await page.getByRole("button", { name: "Watch video" }).last().waitFor({ timeout: 40000 });
+  await eventually(async () => (await f.db.video.findUniqueOrThrow({ where: { id: failed.id } })).status === "READY");
+
+  const feedVideos = await Promise.all(Array.from({ length: 22 }, (_, i) => f.addVideo("PUBLIC", { title: "Browser feed " + i })));
+  await guestPage.goto(web);
+  await guestPage.getByRole("button", { name: "Load more" }).waitFor();
+  const rows = guestPage.locator(".grid h3");
+  assert.equal(await rows.count(), 10);
+  await guestPage.getByRole("button", { name: "Load more" }).click();
+  await guestPage.waitForFunction(() => document.querySelectorAll(".grid h3").length === 20);
+  assert.equal(new Set(await rows.allTextContents()).size, 20);
+  await f.db.watchHistory.createMany({ data: feedVideos.map(video => ({ videoId: video.id, userId: f.owner, watchDuration: 30, watchedAt: new Date("2025-02-01T00:00:00Z") })) });
+  await page.goto(web + "/feed/history");
+  await page.getByRole("button", { name: "Next", exact: true }).waitFor();
+  const historyRows = page.locator(".group h3");
+  const firstHistory = await historyRows.allTextContents();
+  assert.equal(firstHistory.length, 10);
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByText("Page 2", { exact: true }).waitFor();
+  const nextHistory = await historyRows.allTextContents();
+  assert.equal(nextHistory.length, 10);
+  assert.equal(new Set([...firstHistory, ...nextHistory]).size, 20);
+  await page.getByRole("button", { name: "Previous", exact: true }).click();
+  await page.getByText("Page 1", { exact: true }).waitFor();
+  assert.deepEqual(await historyRows.allTextContents(), firstHistory);
+  assert.deepEqual(errors, []);
+});
+
+test("watch history uses deterministic cursors after removing the previous page anchor", options, async t => {
+  const f = await fixtures(t);
+  const watchedAt = new Date("2025-02-01T00:00:00.000Z");
+  const videos = await Promise.all(Array.from({ length: 22 }, (_, i) => f.addVideo("PUBLIC", { title: "History " + i })));
+  await f.db.watchHistory.createMany({ data: videos.map(video => ({ videoId: video.id, userId: f.owner, watchDuration: 30, watchedAt })) });
+  const expected = await f.db.watchHistory.findMany({ where: { userId: f.owner },
+    orderBy: [{ watchedAt: "desc" }, { id: "desc" }] });
+  const first = JSON.parse((await f.request("/api/feed/history?limit=10", f.owner)).body);
+  assert.deepEqual(first.data.map(entry => entry.id), expected.slice(0, 10).map(entry => entry.id));
+  assert.ok(first.nextCursor);
+  assert.equal((await f.request("/api/feed/history/" + first.data.at(-1).videoId, f.owner, { method: "DELETE" })).status, 200);
+  const second = JSON.parse((await f.request("/api/feed/history?limit=10&cursor=" + encodeURIComponent(first.nextCursor), f.owner)).body);
+  assert.deepEqual(second.data.map(entry => entry.id), expected.slice(10, 20).map(entry => entry.id));
+  const last = JSON.parse((await f.request("/api/feed/history?limit=10&cursor=" + encodeURIComponent(second.nextCursor), f.owner)).body);
+  assert.deepEqual(last.data.map(entry => entry.id), expected.slice(20).map(entry => entry.id));
+  assert.equal(last.nextCursor, null);
 });
