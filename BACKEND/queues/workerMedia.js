@@ -14,12 +14,19 @@ const segmentLimit = 32 * 1024 ** 2;
 
 async function execute(binary, args, cwd, signal, timeout = 30_000) {
   const { PATH, SystemRoot } = process.env;
-  const result = await run(binary, args, {
+  const pending = run(binary, args, {
     cwd, windowsHide: true, timeout, signal, killSignal: "SIGKILL",
     maxBuffer: 512 * 1024, env: { PATH, SystemRoot },
   });
-  if (result.stderr.trim()) throw new Error("Media decoding failed");
-  return result.stdout;
+  // AbortSignal can reject execFile before the child releases its working directory.
+  const closed = new Promise(resolve => pending.child.once("close", resolve));
+  try {
+    const result = await pending;
+    if (result.stderr.trim()) throw new Error("Media decoding failed");
+    return result.stdout;
+  } finally {
+    await closed;
+  }
 }
 
 async function download(object, file, expected, checksum, signal) {
