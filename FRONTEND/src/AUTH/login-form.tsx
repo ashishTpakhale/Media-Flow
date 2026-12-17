@@ -16,7 +16,8 @@ import {
 import { Input } from "@/components/ui/input"
 import axios from "axios"
 import { useState } from "react"
-import { useNavigate } from "react-router-dom"
+import { useNavigate, useLocation } from "react-router-dom"
+import { returnPath, clearSession } from "../lib/session"
 import { API_BASE_URL } from "../../config/config"
 
 export function LoginForm({
@@ -28,6 +29,7 @@ export function LoginForm({
   const [loading, setLoading] = useState(false)
 
   const navigate = useNavigate()
+  const location = useLocation()
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -42,10 +44,11 @@ export function LoginForm({
       const { user, token } = res.data
 
       if (token && user) {
+        clearSession()
         localStorage.setItem("token", token) 
         localStorage.setItem("user", JSON.stringify(user))
 
-        navigate("/") // Home
+        navigate(returnPath(location.state?.from), { replace: true })
       } else {
         alert("Invalid login response")
       }

@@ -1,3 +1,5 @@
+import { Card, CardContent } from "@/components/ui/card"
+
 const MetricCard = ({ title, value, icon }) => {
   return (
     <Card className="bg-black border-neutral-800">
@@ -15,3 +17,5 @@ const MetricCard = ({ title, value, icon }) => {
     </Card>
   )
 }
+
+export default MetricCard;

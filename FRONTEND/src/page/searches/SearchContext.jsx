@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useSearchParams, useNavigate } from "react-router-dom"
 import axios from "axios"
 import { Clock, Eye, User, CheckCircle2, Filter } from "lucide-react"
@@ -12,6 +12,7 @@ const SearchResultsPage = () => {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const query = searchParams.get("q")
+  const requestController = useRef(null)
 
   const [results, setResults] = useState({ items: [], nextCursor: null })
   const [loading, setLoading] = useState(false)
@@ -19,29 +20,23 @@ const SearchResultsPage = () => {
   const [intent, setIntent] = useState(null)
   const [filterType, setFilterType] = useState("all") // all, videos, channels
 
-  useEffect(() => {
-    if (!query) {
-      navigate("/")
-      return
-    }
-    fetchResults()
-  }, [query])
-
-  const fetchResults = async (cursor = null) => {
+  const fetchResults = useCallback(async (cursor = null, signal) => {
     try {
       setLoading(true)
       setError(null)
 
       const url = cursor
-        ? `${API_BASE_URL}/search?q=${encodeURIComponent(query)}&cursor=${cursor}`
+        ? `${API_BASE_URL}/search?q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursor)}`
         : `${API_BASE_URL}/search?q=${encodeURIComponent(query)}`
 
       const res = await axios.get(url, {
+        signal,
         headers: {
-          Authorization: `Bearer ${localStorage.getItem("token")}`,
+          ...(localStorage.getItem("token") && { Authorization: `Bearer ${localStorage.getItem("token")}` }),
         },
       })
 
+      if (signal?.aborted) return
       setIntent(res.data.intent)
 
 // Transform backend results → frontend format
@@ -63,16 +58,25 @@ if (cursor) {
 }
 
     } catch (err) {
+      if (signal?.aborted) return
       console.error("Search error:", err)
       setError("Failed to load search results")
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
-  }
+  }, [query])
+
+  useEffect(() => {
+    if (!query) { navigate("/", { replace: true }); return }
+    const controller = new AbortController()
+    requestController.current = controller
+    void fetchResults(null, controller.signal)
+    return () => controller.abort()
+  }, [query, navigate, fetchResults])
 
   const loadMore = () => {
     if (results.nextCursor && !loading) {
-      fetchResults(results.nextCursor)
+      fetchResults(results.nextCursor, requestController.current?.signal)
     }
   }
 

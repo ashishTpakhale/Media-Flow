@@ -1,5 +1,5 @@
 import { API_BASE_URL } from "../../../config/config";
-import  { useEffect, useState } from "react";
+import  { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 
@@ -17,20 +17,16 @@ const ChannelPageview = () => {
   const [subscriberCount, setSubscriberCount] = useState(0);
   const [subLoading, setSubLoading] = useState(false);
 
-  useEffect(() => {
-    fetchChannel();
-    fetchSubscriptionStatus();
-  }, [channelId]);
-
-  const authHeaders = () => ({
+  const authHeaders = useCallback(() => ({
     Authorization: `Bearer ${localStorage.getItem("token")}`,
     "Content-Type": "application/json",
-  });
+  }), []);
 
   /* ---------------- FETCH CHANNEL ---------------- */
-  const fetchChannel = async () => {
+  const fetchChannel = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE_URL}/channel/${channelId}`);
+      if (!res.ok) throw new Error("Channel unavailable");
       const data = await res.json();
 
       setChannel(data.channel);
@@ -41,10 +37,10 @@ const ChannelPageview = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [channelId]);
 
   /* ---------------- SUBSCRIPTION STATUS ---------------- */
-  const fetchSubscriptionStatus = async () => {
+  const fetchSubscriptionStatus = useCallback(async () => {
     if (!localStorage.getItem("token")) return;
     try {
       const res = await fetch(
@@ -56,7 +52,12 @@ const ChannelPageview = () => {
     } catch (err) {
       console.error(err);
     }
-  };
+  }, [channelId, authHeaders]);
+
+  useEffect(() => {
+    void fetchChannel();
+    void fetchSubscriptionStatus();
+  }, [fetchChannel, fetchSubscriptionStatus]);
 
   /* ---------------- SUBSCRIBE / UNSUBSCRIBE ---------------- */
   const handleSubscribe = async () => {
@@ -76,10 +77,11 @@ const ChannelPageview = () => {
     );
 
     try {
-      await fetch(`${API_BASE_URL}/subscribe/${channelId}`, {
+      const response = await fetch(`${API_BASE_URL}/subscribe/${channelId}`, {
         method: prevSubscribed ? "DELETE" : "POST",
         headers: authHeaders(),
       });
+      if (!response.ok) throw new Error("Subscription update failed");
     } catch (err) {
       console.error(err);
 

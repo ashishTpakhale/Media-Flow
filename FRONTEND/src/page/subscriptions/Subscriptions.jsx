@@ -42,7 +42,7 @@ const Subscriptions = () => {
       }
     }
     load()
-  }, [])
+  }, [token])
 
   const handleUnsubscribe = async (channelId) => {
     try {

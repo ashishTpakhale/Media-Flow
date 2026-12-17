@@ -28,7 +28,7 @@ const LikedVideos = () => {
       }
     }
     fetchLikedVideos()
-  }, [])
+  }, [token])
 
   const removeLike = async (videoId) => {
     try {
