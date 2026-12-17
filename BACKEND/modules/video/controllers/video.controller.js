@@ -4,7 +4,7 @@ const { GetObjectCommand } = require("@aws-sdk/client-s3");
 const prisma = require("../../../lib/prisma");
 const { s3 } = require("../../../config/s3");
 const { accessibleVideos } = require("../videoAccess");
-const { mediaUrl, videoCard, videoFields } = require("../videoPresentation");
+const { mediaUrl, videoCard, videoFields, ownerVideo } = require("../videoPresentation");
 const {
   mediaFile, playlistKey, thumbnailKey, validatePlaylist,
   playbackCookieUser, setPlaybackCookie, MEDIA_TIMEOUT_MS,
@@ -114,4 +114,11 @@ async function getMediaObject(req, res) {
   }
 }
 
-module.exports = { getVideoById, getStreamUrl, getMediaObject };
+async function getOwnerVideoStatus(req, res, next) {
+  try {
+    const video = await prisma.video.findFirst({ where: { id: req.params.id, userId: req.user.id } });
+    if (!video) return res.status(404).json({ message: "Video not found" });
+    return res.json({ video: ownerVideo(video) });
+  } catch (error) { next(error); }
+}
+module.exports = { getVideoById, getStreamUrl, getMediaObject, getOwnerVideoStatus };

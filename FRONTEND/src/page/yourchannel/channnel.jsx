@@ -1,6 +1,7 @@
-import  { useState, useEffect } from 'react';
+import  { useState, useEffect, useCallback, useRef } from 'react';
 import { RefreshCw, Video, Upload } from 'lucide-react';
-import axios from 'axios';
+import { useNavigate } from "react-router-dom";
+import { socket, connectSocket, disconnectSocket } from "../../lib/socket";
 import { API_BASE_URL } from '../../../config/config';
 import { getHeaders } from './auth';
 import Header from './Header';
@@ -11,7 +12,9 @@ import AboutModal from './AboutModal';
 import EditChannelModal from './EditChannelModal';
 
 const ChannelPage = () => {
-  // --- State (Logic Unchanged) ---
+  const navigate = useNavigate();
+  const requestSequence = useRef(0);
+  const invalidateRequests = useCallback(() => { requestSequence.current++; }, []);
   const [videos, setVideos] = useState([]);
   const [subscriberCount, setSubscriberCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -30,7 +33,7 @@ const ChannelPage = () => {
     title: "",
     description: "",
     visibility: "private",
-    scheduledAt: "",
+    publishNow: false,
     tags: ""
   });
 
@@ -44,9 +47,7 @@ const ChannelPage = () => {
       title: video.title || "",
       description: video.description || "",
       visibility: video.visibility?.toLowerCase() || "private",
-      scheduledAt: video.scheduledAt
-        ? new Date(video.scheduledAt).toISOString().slice(0, 16)
-        : "",
+      publishNow: false,
       tags: video.tags?.join(", ") || ""
     });
 
@@ -54,10 +55,10 @@ const ChannelPage = () => {
   };
 
   const handleEditChange = (e) => {
-    const { name, value } = e.target;
+    const { name, value, checked, type } = e.target;
     setEditForm((prev) => ({
       ...prev,
-      [name]: value
+      [name]: type === "checkbox" ? checked : value
     }));
   };
 
@@ -73,51 +74,29 @@ const ChannelPage = () => {
           body: JSON.stringify({
             title: editForm.title,
             description: editForm.description,
-            visibility: editForm.visibility,
-            scheduledAt: editForm.scheduledAt || null
+            ...(selectedVideo.status === "READY" && editForm.visibility !== selectedVideo.visibility.toLowerCase() && { visibility: editForm.visibility }),
+            ...(editForm.publishNow && { scheduledAt: null })
           })
         }
       );
 
-      if (!response.ok) throw new Error("Update failed");
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({}));
+        throw new Error(detail.message || "Update failed");
+      }
 
       alert("Video updated successfully!");
       setEditModalOpen(false);
       loadVideos();
     } catch (err) {
       console.error(err);
-      alert("Failed to update video");
+      alert(err.message || "Failed to update video");
     } finally {
       setUpdating(false);
     }
   };
 
-  useEffect(() => {
-    const fetchChannelId = async () => {
-      try {
-        const res = await axios.get(`${API_BASE_URL}/aboutme`, {
-          headers: getHeaders(),
-        });
-     
-        const id = res.data?.data?.id;
-        setChannelId(id);
-      } catch (err) {
-        console.error("Failed to fetch channel ID:", err);
-      }
-    };
-    loadAboutData();
-    loadSubscriberCount();
-    fetchChannelId();
-  }, []);
-
-  useEffect(() => {
-    if (!channelId) return;
-
-    loadSubscriberCount();
-    loadVideos();
-  }, [channelId]);
-
-  const loadSubscriberCount = async () => {
+  const loadSubscriberCount = useCallback(async () => {
     if (!channelId) return;
 
     try {
@@ -128,28 +107,28 @@ const ChannelPage = () => {
     } catch (error) {
       console.error('Error loading subscriber count:', error);
     }
-  };
+  }, [channelId]);
 
-  const loadVideos = async () => {
-    setLoading(true);
+  const loadVideos = useCallback(async () => {
+    const sequence = ++requestSequence.current;
     try {
       const response = await fetch(`${API_BASE_URL}/my-videos`, {
-        headers: getHeaders()
+        headers: getHeaders(), signal: AbortSignal.timeout(4500)
       });
 
       if (!response.ok) throw new Error('Failed to load videos');
 
       const data = await response.json();
-      setVideos(data.videos || []);
+      if (sequence === requestSequence.current) setVideos(data.videos || []);
     } catch (error) {
       console.error('Error loading videos:', error);
-      setVideos([]);
+      // Retain the last successful owner list during a transient failure.
     } finally {
-      setLoading(false);
+      if (sequence === requestSequence.current) setLoading(false);
     }
-  };
+  }, []);
 
-  const loadAboutData = async () => {
+  const loadAboutData = useCallback(async () => {
     try {
       const response = await fetch(`${API_BASE_URL}/aboutme`, {
         headers: getHeaders()
@@ -160,10 +139,34 @@ const ChannelPage = () => {
       const data = await response.json();
       setAboutData(data);
        setChannelData(data.data);
+       setChannelId(data.data?.id);
     } catch (error) {
       console.error('Error loading about info:', error);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void loadAboutData();
+  }, [loadAboutData]);
+
+  useEffect(() => { void loadSubscriberCount(); }, [loadSubscriberCount]);
+  useEffect(() => {
+    void loadVideos();
+    const refresh = () => { void loadVideos(); };
+    socket.on("video:update", refresh);
+    socket.on("connect", refresh);
+    window.addEventListener("focus", refresh);
+    connectSocket();
+    const timer = setInterval(refresh, 5000);
+    return () => {
+      invalidateRequests();
+      clearInterval(timer);
+      socket.off("video:update", refresh);
+      socket.off("connect", refresh);
+      window.removeEventListener("focus", refresh);
+      disconnectSocket();
+    };
+  }, [loadVideos, invalidateRequests]);
 
   const handleThumbnailChange = (e) => {
     const file = e.target.files[0];
@@ -191,7 +194,7 @@ const ChannelPage = () => {
       const formData = new FormData();
       formData.append('thumbnail', thumbnailFile);
       
-      const authToken = localStorage.getItem('token') || 'your-auth-token';
+      const authToken = localStorage.getItem('token');
       const response = await fetch(`${API_BASE_URL}/thumbnail/${selectedVideo.id}`, {
         method: 'PUT',
         headers: {
@@ -211,10 +214,6 @@ const ChannelPage = () => {
     } finally {
       setUpdating(false);
     }
-    const det = axios.get(`${API_BASE_URL}/videos/${selectedVideo.id}`, {
-        headers: getHeaders(),
-        });
-    
   };
 
   const handleRemoveThumbnail = async () => {
@@ -238,26 +237,6 @@ const ChannelPage = () => {
       alert('Failed to remove thumbnail. Please try again.');
     } finally {
       setUpdating(false);
-    }
-  };
-
-  const handleDeleteVideo = async (videoId) => {
-    if (!confirm('Are you sure you want to delete this video? This action cannot be undone.')) return;
-    
-    try {
-      const response = await fetch(`${API_BASE_URL}/videos/${videoId}`, {
-        method: 'DELETE',
-        headers: getHeaders()
-      });
-      
-      if (!response.ok) throw new Error('Failed to delete video');
-      
-      alert('Video deleted successfully!');
-      loadVideos();
-      loadSubscriberCount();
-    } catch (error) {
-      console.error('Error deleting video:', error);
-      alert('Failed to delete video. Please try again.');
     }
   };
 
@@ -323,7 +302,7 @@ const ChannelPage = () => {
             <p className="text-zinc-400 mt-2 max-w-sm text-center">
               Start sharing your story with the world. Upload your first video to get started.
             </p>
-            <button className="mt-6 px-6 py-2.5 bg-white text-black rounded-md font-medium hover:bg-gray-200 transition-colors flex items-center gap-2">
+            <button onClick={() => navigate("/upload")} className="mt-6 px-6 py-2.5 bg-white text-black rounded-md font-medium hover:bg-gray-200 transition-colors flex items-center gap-2">
               <Upload className="w-4 h-4" />
               Upload Video
             </button>
@@ -334,7 +313,7 @@ const ChannelPage = () => {
             loading={false}
             videos={videos}
             handleEditClick={handleEditClick}
-            handleDeleteVideo={handleDeleteVideo}
+            onRefresh={loadVideos}
           />
         )}
       </main>

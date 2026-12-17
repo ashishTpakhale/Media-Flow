@@ -17,37 +17,33 @@ const EditModal = ({
   handleSaveVideoDetails,
 }) => {
   const [userProfile, setUserProfile] = useState(null)
-  const [loadingProfile, setLoadingProfile] = useState(false)
 const token = localStorage.getItem("token")
   // Fetch user profile for header context
   useEffect(() => {
     if (editModalOpen) {
       const fetchProfile = async () => {
         try {
-          setLoadingProfile(true)
           const response = await fetch(`${API_BASE_URL}/aboutme`,
             {
           headers: {
             Authorization: `Bearer ${token}`,
-            "Content-Type": "multipart/form-data",
           },
         }
           )
           if (response.ok) {
             const data = await response.json()
-            setUserProfile(data)
+            setUserProfile(data.data)
           }
         } catch (error) {
           console.error("Failed to fetch profile:", error)
-        } finally {
-          setLoadingProfile(false)
         }
       }
       fetchProfile()
     }
-  }, [editModalOpen])
+  }, [editModalOpen, token])
 
   if (!editModalOpen) return null
+  const thumbnailEditable = ["READY", "UPLOADING", "UPLOAD_FAILED", "PROCESSING_FAILED"].includes(selectedVideo.status)
 
   return (
     <div
@@ -151,7 +147,7 @@ const token = localStorage.getItem("token")
               <div className="flex items-center gap-4">
                 <button
                   onClick={handleUpdateThumbnail}
-                  disabled={!thumbnailPreview || updating}
+                  disabled={!thumbnailEditable || !thumbnailPreview || updating}
                   className="text-xs font-bold uppercase tracking-wider text-white bg-zinc-800 hover:bg-zinc-700 px-4 py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                 >
                   {updating ? <Loader2 className="w-3 h-3 animate-spin" /> : "Apply"}
@@ -160,7 +156,7 @@ const token = localStorage.getItem("token")
                 {selectedVideo.thumbnailUrl && (
                   <button
                     onClick={handleRemoveThumbnail}
-                    disabled={updating}
+                    disabled={!thumbnailEditable || updating}
                     className="text-xs text-red-400 hover:text-red-300 font-medium flex items-center gap-1 ml-auto"
                   >
                     <Trash2 className="w-3 h-3" /> Remove Current
@@ -226,6 +222,7 @@ const token = localStorage.getItem("token")
                     </label>
                     <div className="relative">
                       <select
+                        disabled={selectedVideo.status !== "READY"}
                         name="visibility"
                         value={editForm.visibility}
                         onChange={handleEditChange}
@@ -241,18 +238,12 @@ const token = localStorage.getItem("token")
                     </div>
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-                      Schedule Publish
+                  {selectedVideo.scheduledAt && selectedVideo.status === "READY" && (
+                    <label className="text-sm text-zinc-400">
+                      <input type="checkbox" name="publishNow" checked={editForm.publishNow} onChange={handleEditChange} />
+                      {" "}Clear existing schedule and publish according to visibility
                     </label>
-                    <input
-                      type="datetime-local"
-                      name="scheduledAt"
-                      value={editForm.scheduledAt}
-                      onChange={handleEditChange}
-                      className="w-full px-4 py-3.5 bg-zinc-900/50 border border-zinc-800 rounded-xl text-white focus:border-white focus:ring-1 focus:ring-white/20 outline-none transition-all [color-scheme:dark]"
-                    />
-                  </div>
+                  )}
                 </div>
               </div>
             </div>

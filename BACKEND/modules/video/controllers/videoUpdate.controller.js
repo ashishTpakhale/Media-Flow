@@ -40,9 +40,14 @@ const updateVideo = async (req, res) => {
     if (schedule && !Number.isFinite(schedule.getTime())) {
       return res.status(400).json({ success: false, message: "Invalid publish date" });
     }
-    const updatedVideo = await prisma.video.update({
-      where: { id },
+    const effectiveVisibility = normalizedVisibility || video.visibility;
+    const effectiveSchedule = scheduledAt !== undefined ? schedule : video.scheduledAt;
+    const publish = video.status === "READY" && !video.publishedAt && effectiveVisibility !== "PRIVATE"
+      && (!effectiveSchedule || effectiveSchedule <= new Date()) && (visibility !== undefined || scheduledAt !== undefined);
+    const updatedVideo = await prisma.video.updateMany({
+      where: { id, userId, updatedAt: video.updatedAt, status: { in: [video.status], notIn: ["CANCELLED", "DELETED"] } },
       data: {
+        ...(publish && { publishedAt: new Date() }),
         ...(title !== undefined && { title }),
         ...(description !== undefined && { description }),
         ...(visibility !== undefined && { visibility: normalizedVisibility }),
@@ -52,10 +57,13 @@ const updateVideo = async (req, res) => {
       }
     });
 
+    if (!updatedVideo.count) return res.status(409).json({ success: false, message: "Video changed. Refresh and try again." });
+    const current = await prisma.video.findFirst({ where: { id, userId } });
+    if (!current) return res.status(404).json({ success: false, message: "Video not found" });
     return res.json({
       success: true,
       message: "Video updated successfully",
-      video: ownerVideo(updatedVideo)
+      video: ownerVideo(current)
     });
 
   } catch (error) {

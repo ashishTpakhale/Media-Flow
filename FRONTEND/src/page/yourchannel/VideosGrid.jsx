@@ -5,7 +5,7 @@ const VideosGrid = ({
   loading,
   videos,
   handleEditClick,
-  handleDeleteVideo,
+  onRefresh,
 }) => {
   if (loading) {
     return (
@@ -39,7 +39,7 @@ const VideosGrid = ({
           key={video.id}
           video={video}
           handleEditClick={handleEditClick}
-          handleDeleteVideo={handleDeleteVideo}
+          onRefresh={onRefresh}
         />
       ))}
     </div>

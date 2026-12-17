@@ -1,12 +1,19 @@
 import { useState, useRef, useEffect } from "react"
 import axios from "axios"
+import { useNavigate } from "react-router-dom"
 import { UploadCloud, X, Check, Loader2, AlertCircle } from "lucide-react"
 import { socket, connectSocket, disconnectSocket } from "../../lib/socket"
+import { getSessionToken, tokenClaims, clearSession } from "../../lib/session"
+import { processingSnapshot, nextPollDelay } from "./processingStatus"
 import { API_BASE_URL } from "../../../config/config"
 
 const BASE_URL = `${API_BASE_URL}/videos`
 
 const VideoUpload = () => {
+  const navigate = useNavigate()
+  const token = getSessionToken()
+  const trackingKey = "mediaflow:upload:" + (tokenClaims(token)?.id || "")
+  const restoredId = sessionStorage.getItem(trackingKey)
   /* ---------------- STATE ---------------- */
   const [video, setVideo] = useState(null)
   const [thumbnail, setThumbnail] = useState(null)
@@ -14,11 +21,16 @@ const VideoUpload = () => {
   const [title, setTitle] = useState("")
   const [description, setDescription] = useState("")
   const [progress, setProgress] = useState(0)
-  const [uploading, setUploading] = useState(false)
+  const [uploading, setUploading] = useState(() => Boolean(restoredId))
   const [status, setStatus] = useState(null)
-  const [videoId, setVideoId] = useState(null)
+  const [videoId, setVideoId] = useState(restoredId)
+  const [serverStatus, setServerStatus] = useState(null)
+  const [transferring, setTransferring] = useState(false)
+  const [actionPending, setActionPending] = useState(false)
   const [uploadPhase, setUploadPhase] = useState("idle") // idle, uploading, processing, complete, failed
-const videoIdRef = useRef(null)
+  const videoIdRef = useRef(restoredId)
+  const syncRef = useRef(() => {})
+  const syncEpoch = useRef(0)
   const [darkMode, setDarkMode] = useState(() => {
     const saved = localStorage.getItem("theme")
     return saved ? saved === "dark" : true
@@ -30,7 +42,6 @@ const videoIdRef = useRef(null)
   const xhrRef = useRef()
   const attemptRef = useRef(null)
 
-  const token = localStorage.getItem("token")
 
   /* ---------------- DARK MODE SYNC ---------------- */
   useEffect(() => {
@@ -44,79 +55,89 @@ const videoIdRef = useRef(null)
     }
   }, [darkMode])
 
-  /* ---------------- WEBSOCKET SETUP ---------------- */
+  // Socket events are invalidation hints. Only a fresh owner-scoped response changes processing state.
   useEffect(() => {
-    if (token) {
-      connectSocket()
-
-      socket.on("video:update", (data) => {
-        
-        if (data.videoId === videoIdRef.current) {
-          // Update progress from server (if provided)
-          if (data.uploadProgress !== undefined) {
-            setProgress(data.uploadProgress)
-          }
-
-          // Update status based on video processing status
-          if (data.status) {
-            
-            if (data.status === "UPLOADING") {
-              setUploadPhase("uploading")
-              setStatus("Uploading to server...")
-            } else if (data.status === "PROCESSING") {
-  setUploadPhase("processing")
- if (data.processingProgress !== undefined) {
-    setProgress(data.processingProgress)
-  }
-
-  const stageLabels = {
-    DOWNLOAD:  "Downloading from storage... 20%",
-    TRANSCODE: "Transcoding to HLS... 70%",
-    UPLOAD:    "Uploading processed files... 90%",
-    FINALIZE:  "Finalizing... 100%",
-  }
-  setStatus(stageLabels[data.processingStage] || "Processing video...")
-} else if (data.status === "READY") {
-              setUploadPhase("complete")
-              setStatus(" Video uploaded and processed successfully!")
-              setTimeout(() => {
-                reset()
-              }, 3000)
-            } else if (data.status === "FAILED" || data.status === "PROCESSING_FAILED" || data.status === "UPLOAD_FAILED") {
-              setUploadPhase("failed")
-              const failMsg = data.status === "UPLOAD_FAILED" 
-                ? "❌ Video upload failed. Please verify storage and try again."
-                : `❌ Video processing failed${data.error ? `: ${data.error}` : ". Please try again."}`
-              setStatus(failMsg)
-              setUploading(false)
-            } else if (data.status === "CANCELLED") {
-              setUploadPhase("idle")
-              setStatus("Video upload was cancelled.")
-              setUploading(false)
-            }
+    if (!token || !videoId) return
+    const controller = new AbortController()
+    let timer
+    let running = false
+    let pending = false
+    let failures = 0
+    let lastSnapshot
+    async function sync() {
+      if (controller.signal.aborted) return
+      if (running) { pending = true; return }
+      clearTimeout(timer)
+      running = true
+      const epoch = syncEpoch.current
+      let active = true
+      try {
+        const response = await axios.get(BASE_URL + "/" + encodeURIComponent(videoId) + "/status", {
+          headers: { Authorization: "Bearer " + token },
+          signal: controller.signal, timeout: 10000,
+        })
+        if (controller.signal.aborted || videoIdRef.current !== videoId || epoch !== syncEpoch.current) return
+        failures = 0
+        const snapshot = processingSnapshot(response.data.video)
+        lastSnapshot = snapshot
+        setServerStatus(response.data.video.status)
+        if (!attemptRef.current?.transferring || response.data.video.status !== "UPLOADING") {
+          setUploadPhase(snapshot.phase)
+          setProgress(snapshot.progress)
+          setStatus(snapshot.message)
+          setUploading(snapshot.active)
+          if (snapshot.phase === "cancelled") {
+            if (attemptRef.current) attemptRef.current.cancelled = true
+            xhrRef.current?.abort()
+            setTransferring(false)
           }
         }
-      })
-
-      socket.on("connect", () => {
-      })
-
-      socket.on("disconnect", () => {
-      })
-
-      socket.on("connect_error", (error) => {
-        console.error("Socket connection error:", error)
-      })
-
-      return () => {
-        socket.off("video:update")
-        socket.off("connect")
-        socket.off("disconnect")
-        socket.off("connect_error")
-        disconnectSocket()
+        active = snapshot.active
+      } catch (error) {
+        if (controller.signal.aborted || epoch !== syncEpoch.current) return
+        if (error.response?.status === 401) {
+          active = false
+          clearSession()
+          navigate("/signin", { replace: true, state: { from: "/upload" } })
+        } else if (error.response?.status === 404) {
+          if (attemptRef.current) attemptRef.current.cancelled = true
+          xhrRef.current?.abort()
+          setTransferring(false)
+          setServerStatus("DELETED")
+          setUploadPhase("cancelled")
+          setStatus("Video was removed.")
+          setUploading(false)
+          active = false
+        } else {
+          failures++
+          if (lastSnapshot?.active !== false && !attemptRef.current?.transferring) setStatus("Waiting to reconnect to processing status...")
+        }
+      } finally {
+        running = false
+        if (!controller.signal.aborted) {
+          if (pending) { pending = false; void sync() }
+          else if (active) timer = setTimeout(sync, nextPollDelay(failures))
+        }
       }
     }
-  }, [token, videoId])
+    syncRef.current = sync
+    const onUpdate = data => { if (data.videoId === videoId) void sync() }
+    socket.on("video:update", onUpdate)
+    socket.on("connect", sync)
+    window.addEventListener("focus", sync)
+    window.addEventListener("online", sync)
+    connectSocket()
+    void sync()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+      socket.off("video:update", onUpdate)
+      socket.off("connect", sync)
+      window.removeEventListener("focus", sync)
+      window.removeEventListener("online", sync)
+      disconnectSocket()
+    }
+  }, [token, videoId, navigate])
 
   /* ---------------- HELPERS ---------------- */
   const formatSize = (bytes) =>
@@ -161,7 +182,7 @@ const videoIdRef = useRef(null)
       let lastReportedProgress = 0
 
       xhr.upload.onprogress = async (e) => {
-        if (e.lengthComputable) {
+        if (e.lengthComputable && xhrRef.current === xhr && !attemptRef.current?.cancelled) {
           const progressPercent = Math.round((e.loaded / e.total) * 100)
           
           // Always update local UI immediately
@@ -260,8 +281,10 @@ const videoIdRef = useRef(null)
       return
     }
 
-    const attempt = { cancelled: false, videoId: null }
+    const attempt = { cancelled: false, videoId: null, transferring: true }
+    syncEpoch.current++
     attemptRef.current = attempt
+    setTransferring(true)
     const cancelled = () => attempt.cancelled || attemptRef.current !== attempt
     try {
       setUploading(true)
@@ -292,6 +315,7 @@ const videoIdRef = useRef(null)
       }
       setVideoId(newVideoId)
       videoIdRef.current = newVideoId
+      sessionStorage.setItem(trackingKey, newVideoId)
       
       setStatus("Uploading video...")
 
@@ -314,34 +338,29 @@ const videoIdRef = useRef(null)
         { videoId: newVideoId },
         { headers: { Authorization: `Bearer ${token}` } }
       )
-      let completed
       try {
-        completed = await completion()
+        await completion()
       } catch (error) {
         if (cancelled()) return
         if (error.response && error.response.status !== 503) throw error
-        completed = await completion()
+        await completion()
       }
       if (cancelled()) return
-      if (completed.data.status === "PROCESSING_FAILED") throw new Error("Video processing failed")
-      if (completed.data.status === "READY") {
-        setUploadPhase("complete")
-        setStatus("Video uploaded and processed successfully")
-        setUploading(false)
-        return
-      }
-
-      setUploadPhase("processing")
-      setStatus("Processing video... This may take a few minutes.")
-      
-      // WebSocket will handle further status updates
+      attempt.transferring = false
+      syncEpoch.current++
+      setTransferring(false)
+      void syncRef.current()
 
     } catch (err) {
       if (cancelled()) return
+      attempt.transferring = false
+      setTransferring(false)
+      syncEpoch.current++
       setUploadPhase("failed")
       setStatus(err.response?.data?.message || err.message || "Upload failed. Please try again.")
       setUploading(false)
       setProgress(0)
+      void syncRef.current()
     }
   }
 
@@ -349,6 +368,10 @@ const videoIdRef = useRef(null)
   const reset = () => {
     attemptRef.current = null
     videoIdRef.current = null
+    syncEpoch.current++
+    sessionStorage.removeItem(trackingKey)
+    setServerStatus(null)
+    setTransferring(false)
     setVideo(null)
     setThumbnail(null)
     setThumbnailPreview(null)
@@ -371,20 +394,47 @@ const videoIdRef = useRef(null)
   }
 
   const cancel = async () => {
+    setActionPending(true)
     const attempt = attemptRef.current
-    if (attempt) attempt.cancelled = true
+    if (attempt) { attempt.cancelled = true; attempt.transferring = false }
+    syncEpoch.current++
+    setTransferring(false)
     if (xhrRef.current) {
       xhrRef.current.abort()
     }
     setUploadPhase("failed")
     setStatus("Cancelling upload...")
     try {
-      if (attempt?.videoId) await cancelSession(attempt.videoId)
+      const id = videoIdRef.current || attempt?.videoId
+      if (id) await cancelSession(id)
+      setServerStatus("CANCELLED")
+      setUploadPhase("cancelled")
+      setUploading(false)
       setStatus("Upload cancelled")
-      setTimeout(reset, 1500)
+      void syncRef.current()
     } catch (error) {
       setUploading(false)
       setStatus(error.response?.data?.message || "Could not cancel the upload. Try again.")
+      void syncRef.current()
+    } finally { setActionPending(false) }
+  }
+
+  const recover = async (retry) => {
+    if (!videoIdRef.current || actionPending) return
+    setActionPending(true)
+    syncEpoch.current++
+    setUploading(true)
+    try {
+      const id = videoIdRef.current
+      const route = retry ? "/" + id + "/retry-processing" : "/upload/complete"
+      await axios.post(BASE_URL + route, retry ? {} : { videoId: id }, {
+        headers: { Authorization: "Bearer " + token },
+      })
+    } catch (error) {
+      setStatus(error.response?.data?.message || "Could not resume processing.")
+    } finally {
+      setActionPending(false)
+      void syncRef.current()
     }
   }
 
@@ -649,7 +699,7 @@ const videoIdRef = useRef(null)
             <button
               type="button"
               onClick={cancel}
-              disabled={!uploading || uploadPhase === "processing"}
+              disabled={actionPending || (!uploading && serverStatus !== "UPLOADING" && serverStatus !== "PROCESSING")}
               className="px-6 py-2.5 text-sm font-medium rounded-lg
                        bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300
                        hover:bg-neutral-200 dark:hover:bg-neutral-700 
@@ -658,9 +708,15 @@ const videoIdRef = useRef(null)
             >
               Cancel
             </button>
+            {serverStatus === "PROCESSING_FAILED" && <button type="button" disabled={actionPending} onClick={() => recover(true)}
+              className="px-5 py-2 rounded-lg border">Retry processing</button>}
+            {serverStatus === "UPLOADING" && !transferring && <button type="button" disabled={actionPending} onClick={() => recover(false)}
+              className="px-5 py-2 rounded-lg border">Finish uploaded file</button>}
+            {["READY", "CANCELLED", "DELETED", "UPLOAD_FAILED"].includes(serverStatus) && <button type="button" onClick={reset}
+              className="px-5 py-2 rounded-lg border">Upload another video</button>}
             <button
               type="submit"
-              disabled={!video || !title.trim() || uploading}
+              disabled={!video || !title.trim() || uploading || Boolean(videoId)}
               className="px-8 py-2.5 text-sm font-medium rounded-lg
                        bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900
                        hover:bg-neutral-800 dark:hover:bg-neutral-200

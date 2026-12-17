@@ -4,6 +4,7 @@ const { completeUpload } = require("../controllers/completeUpload");
 const { updateUploadProgress } = require("../controllers/uploadProgress.controller");
 const {
   getVideoById,
+  getOwnerVideoStatus,
   getStreamUrl,
   getMediaObject,
 } = require("../controllers/video.controller");
@@ -55,6 +56,7 @@ router.post(["/upload/chunk-init", "/upload/chunk-url", "/upload/chunk-complete"
 // Video endpoints
 router.get("/stream/:id", optionalAuth, getStreamUrl);
 router.get("/media/:id/:file", optionalAuth, getMediaObject);
+router.get("/:id/status", authMiddleware, getOwnerVideoStatus);
 router.get("/:id", optionalAuth, getVideoById);
 
 router.post("/:id/cancel", authMiddleware, cancelVideo);

@@ -1,3 +1,5 @@
+const { createHash } = require("node:crypto");
+
 const videoFields = {
   id: true, userId: true, title: true, description: true, status: true, visibility: true,
   views: true, duration: true, thumbnailUrl: true, createdAt: true, publishedAt: true,
@@ -14,7 +16,9 @@ function mediaUrl(id, name) {
 }
 
 function videoThumbnail(video) {
-  return video.thumbnailUrl ? mediaUrl(video.id, "thumbnail") : null;
+  if (!video.thumbnailUrl) return null;
+  const version = createHash("sha256").update(video.thumbnailUrl).digest("hex").slice(0, 16);
+  return mediaUrl(video.id, "thumbnail") + "?v=" + version;
 }
 
 function videoCard(video) {
@@ -33,7 +37,8 @@ function ownerVideo(video) {
   return {
     ...videoCard(video),
     fileSize: video.fileSize, scheduledAt: video.scheduledAt, uploadProgress: video.uploadProgress,
-    processingStage: video.processingStage, errorCode: video.errorCode,
+    processingStage: video.processingStage, processingGeneration: video.processingGeneration,
+    processingAttempts: video.processingAttempts, errorCode: video.errorCode,
     errorMessage: video.errorMessage, updatedAt: video.updatedAt,
   };
 }

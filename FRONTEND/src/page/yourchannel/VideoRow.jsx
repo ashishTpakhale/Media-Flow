@@ -30,7 +30,7 @@ import {
 } from "./formatters"
 import { API_BASE_URL } from "../../../config/config"
 
-const VideoRow = ({ video, handleEditClick, onDelete }) => {
+const VideoRow = ({ video, handleEditClick, onRefresh }) => {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -58,14 +58,25 @@ const VideoRow = ({ video, handleEditClick, onDelete }) => {
       await axios.delete(`${API_BASE_URL}/videos/${video.id}`, {
         headers: { Authorization: `Bearer ${token}` },
       })
-      onDelete?.(video.id)
+      onRefresh?.()
       setOpen(false)
       setConfirmText("")
     } catch (err) {
-      console.error("Delete failed", err)
+      alert(err.response?.data?.message || "Failed to delete video")
     } finally {
       setLoading(false)
     }
+  }
+
+  const action = async (name) => {
+    setLoading(true)
+    try {
+      const token = localStorage.getItem("token")
+      await axios.post(API_BASE_URL + "/videos/" + video.id + "/" + name, {},
+        { headers: { Authorization: "Bearer " + token } })
+      onRefresh?.()
+    } catch (err) { alert(err.response?.data?.message || "Video action failed") }
+    finally { setLoading(false); setMenuOpen(false) }
   }
 
   return (
@@ -89,9 +100,13 @@ const VideoRow = ({ video, handleEditClick, onDelete }) => {
         <div className="flex-1 min-w-0 w-full">
           <div className="flex justify-between items-start gap-4">
             <div className="min-w-0">
-              <h4 className="text-base font-semibold text-white truncate pr-4">
+              <h4 onClick={() => video.status === "READY" && navigate("/videos/" + video.id)} className="cursor-pointer text-base font-semibold text-white truncate pr-4">
                 {video.title}
               </h4>
+              <p className="text-xs text-zinc-400 mt-1">{video.status} {video.processingStage && video.status === "PROCESSING" ? " · " + video.processingStage : ""}</p>
+              {video.status === "READY" && <button onClick={() => navigate("/videos/" + video.id)} className="text-sm text-blue-400">Watch video</button>}
+              {video.status === "PROCESSING_FAILED" && <button disabled={loading} onClick={() => action("retry-processing")} className="text-sm text-blue-400">Retry processing</button>}
+              {["UPLOADING", "PROCESSING"].includes(video.status) && <button disabled={loading} onClick={() => action("cancel")} className="text-sm text-blue-400">Cancel processing</button> }
               
               {/* Mobile Stats: Visible immediately */}
               <div className="flex items-center gap-3 mt-1.5 text-xs text-zinc-400 sm:hidden">
@@ -105,6 +120,7 @@ const VideoRow = ({ video, handleEditClick, onDelete }) => {
             {/* 3. Action Menu Trigger (Replaces Hover Buttons) */}
             <div className="relative shrink-0" ref={menuRef}>
               <button 
+                aria-label={"Actions for " + video.title}
                 onClick={() => setMenuOpen(!menuOpen)}
                 className="p-2 rounded-full hover:bg-zinc-800 text-zinc-400 hover:text-white transition-colors"
               >
@@ -121,6 +137,7 @@ const VideoRow = ({ video, handleEditClick, onDelete }) => {
                     <BarChart3 className="w-4 h-4" /> Analytics
                   </button>
                   <button 
+                    disabled={["CANCELLED", "DELETED"].includes(video.status)}
                     onClick={() => { handleEditClick(video); setMenuOpen(false) }}
                     className="w-full text-left px-4 py-3 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-white flex items-center gap-3 border-b border-zinc-800/50"
                   >
