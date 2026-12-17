@@ -9,27 +9,50 @@ const { discoverableVideos } = require("../../video/videoAccess");
 const { videoCard, videoFields } = require("../../video/videoPresentation");
 const { discoverableCards } = require("../../video/discoverableCards");
 
+function decodeCursor(cursor) {
+  if (cursor === undefined) return null;
+  if (typeof cursor !== "string" || cursor.length > 512 || !/^[a-zA-Z0-9_-]+$/.test(cursor)) throw new Error("Invalid feed cursor");
+  const tuple = JSON.parse(Buffer.from(cursor, "base64url").toString());
+  if (!Array.isArray(tuple) || tuple.length !== 2) throw new Error("Invalid feed cursor");
+  const [createdAt, id] = tuple;
+  const date = new Date(createdAt);
+  if (!Number.isFinite(date.getTime()) || date.toISOString() !== createdAt || typeof id !== "string" || !id || id.length > 128) {
+    throw new Error("Invalid feed cursor");
+  }
+  return { date, id };
+}
+
+function encodeCursor(last, field) {
+  return Buffer.from(JSON.stringify([last[field].toISOString(), last.id])).toString("base64url");
+}
+
+function beforeCursor(anchor, field) {
+  return anchor ? { OR: [
+    { [field]: { lt: anchor.date } },
+    { [field]: anchor.date, id: { lt: anchor.id } },
+  ] } : {};
+}
+
 const getHomeFeed = async (req, res) => {
   try {
-    const { cursor } = req.query;
+    let anchor;
+    try { anchor = decodeCursor(req.query.cursor); }
+    catch { return res.status(400).json({ message: "Invalid feed cursor" }); }
 
     const videos = await prisma.video.findMany({
       where: {
-        ...discoverableVideos(),
+        AND: [discoverableVideos(), beforeCursor(anchor, "createdAt")],
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: PAGE_SIZE + 1,
-      ...(cursor && {
-        cursor: { createdAt: new Date(cursor) },
-        skip: 1,
-      }),
       select: videoFields,
     });
 
     let nextCursor = null;
     if (videos.length > PAGE_SIZE) {
-      const nextItem = videos.pop();
-      nextCursor = nextItem.createdAt;
+      videos.pop();
+      const last = videos.at(-1);
+      nextCursor = encodeCursor(last, "createdAt");
     }
 
     res.json({
@@ -105,25 +128,30 @@ const getWatchHistory = async (req, res) => {
   try {
     const userId = req.user.id;
 
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 10;
-    const skip = (page - 1) * limit;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+    let anchor;
+    try { anchor = decodeCursor(req.query.cursor); }
+    catch { return res.status(400).json({ message: "Invalid feed cursor" }); }
+    const skip = anchor ? 0 : (page - 1) * limit;
 
     const historyEntries = await prisma.watchHistory.findMany({
       where: {
         userId,
         video: discoverableVideos(),
+        ...beforeCursor(anchor, "watchedAt"),
       },
-      orderBy: {
-        watchedAt: "desc",
-      },
+      orderBy: [{ watchedAt: "desc" }, { id: "desc" }],
       skip,
-      take: limit,
+      take: limit + 1,
       include: {
         video: { select: videoFields },
       },
     });
 
+    const hasMore = historyEntries.length > limit;
+    if (hasMore) historyEntries.pop();
+    const nextCursor = hasMore ? encodeCursor(historyEntries.at(-1), "watchedAt") : null;
     const formatted = historyEntries.map((entry) => ({
       ...entry,
       video: entry.video ? videoCard(entry.video) : null,
@@ -133,6 +161,7 @@ const getWatchHistory = async (req, res) => {
       success: true,
       page,
       limit,
+      nextCursor,
       data: formatted,
     });
 
