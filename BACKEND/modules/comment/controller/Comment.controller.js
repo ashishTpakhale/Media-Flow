@@ -1,5 +1,4 @@
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 const { withAccessibleVideo } = require("../../video/videoAccess");
 
 // Base include for a comment (NO commentLikes — avoids crash before migration)

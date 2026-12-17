@@ -1,8 +1,7 @@
-const { PrismaClient } = require("@prisma/client");
 const { getTrendingVideos } = require("../services/feed.service");
 const { getHybridFeed } = require("../../recommendation/services/hybridRank.service");
 
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 const PAGE_SIZE = 10;
 
 const { discoverableVideos } = require("../../video/videoAccess");

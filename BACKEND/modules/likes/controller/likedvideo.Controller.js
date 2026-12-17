@@ -1,7 +1,6 @@
-const { PrismaClient } = require("@prisma/client");
 const { discoverableVideos, withAccessibleVideo } = require("../../video/videoAccess");
 const { videoFields, videoCard } = require("../../video/videoPresentation");
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 
 const likeVideo = async (req, res) => {
   try {

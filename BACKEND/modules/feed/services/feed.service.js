@@ -1,8 +1,7 @@
 const { discoverableVideos } = require("../../video/videoAccess");
-const { PrismaClient } = require("@prisma/client");
 const redis = require("../../../lib/redis");
 const { getPublicStorageUrl } = require("../../../config/storageUrl");
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 
 const TRENDING_CACHE_TTL = 300; // 5 minutes
 

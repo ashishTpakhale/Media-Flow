@@ -1,8 +1,7 @@
 
-const { PrismaClient } = require("@prisma/client");
 const { videoCard, videoFields } = require("../../video/videoPresentation");
 const { withAccessibleVideo, discoverableVideos } = require("../../video/videoAccess");
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 
 //send the video id to get the exact video from which the user subscribed
 const subscribeChannel = async (req, res) => {

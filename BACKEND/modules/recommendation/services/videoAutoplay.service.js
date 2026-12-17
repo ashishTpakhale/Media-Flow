@@ -1,6 +1,5 @@
 const { discoverableVideos } = require("../../video/videoAccess");
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 const { getVideoRecommendations } = require("../../../services/videoRecommendation.service");
 
 async function getNextAutoplayVideo({ videoId, userId }) {

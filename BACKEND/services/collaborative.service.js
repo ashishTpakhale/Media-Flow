@@ -1,6 +1,5 @@
 const { discoverableVideos } = require("../modules/video/videoAccess");
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const prisma = require("../lib/prisma");
 
 /**
  * Phase 4: Collaborative filtering

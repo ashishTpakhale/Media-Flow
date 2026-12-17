@@ -1,9 +1,8 @@
-const { PrismaClient } = require("@prisma/client");
 const { PutObjectCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const { s3 } = require("../../../config/s3");
 
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 
 /**
  * Initiates a multi-chunk upload session

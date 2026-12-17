@@ -1,5 +1,4 @@
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const prisma = require("../lib/prisma");
 
 /**
  * Synchronizes and backfills tsvector search vectors for Videos and Users.
@@ -33,13 +32,11 @@ async function syncSearchVectors() {
   } catch (error) {
     console.error("Error syncing search vectors");
     return { success: false, error: "Search synchronization failed" };
-  } finally {
-    await prisma.$disconnect();
   }
 }
 
 if (require.main === module) {
-  syncSearchVectors().then(() => process.exit(0));
+  syncSearchVectors().then(result => { process.exitCode = result.success ? 0 : 1; }).finally(() => prisma.$disconnect());
 }
 
 module.exports = { syncSearchVectors };
