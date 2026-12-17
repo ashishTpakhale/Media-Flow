@@ -92,6 +92,6 @@ function playbackCookieUser(req) {
 }
 
 module.exports = {
-  mediaFile, playlistKey, thumbnailKey, validatePlaylist,
+  mediaFile, playlistKey, thumbnailKey, validatePlaylist, storedKey,
   playbackCookieUser, setPlaybackCookie, MEDIA_TIMEOUT_MS,
 };

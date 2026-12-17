@@ -5,39 +5,11 @@ const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const prisma = require("../../../lib/prisma");
 const { s3 } = require("../../../config/s3");
 const {
-  stagingKey, originalKey, uploadMetadata, mimeHeader, UploadError,
-  MAX_THUMBNAIL_BYTES, UPLOAD_URL_SECONDS,
+  stagingKey, originalKey, uploadMetadata, UploadError,
+  UPLOAD_URL_SECONDS,
 } = require("../uploadPolicy");
 
-function thumbnailInput(req) {
-  if (req.body?.thumbnailUrl !== undefined) {
-    throw new UploadError(400, "Remote thumbnail URLs are disabled. Upload an image instead");
-  }
-
-  let file = req.file;
-  if (!file && req.body?.thumbnailBase64 !== undefined) {
-    const data = req.body.thumbnailBase64;
-    if (typeof data !== "string" || data.length > Math.ceil(MAX_THUMBNAIL_BYTES / 3) * 4 + 64) {
-      throw new UploadError(413, "Thumbnail exceeds the 5 MiB limit");
-    }
-    const match = /^data:(image\/(?:jpeg|png|gif|webp));base64,([a-z0-9+/]+={0,2})$/i.exec(data);
-    if (!match || match[2].length % 4 !== 0) throw new UploadError(415, "Invalid thumbnail data");
-    file = { buffer: Buffer.from(match[2], "base64"), mimetype: match[1] };
-  }
-  if (!file) return null;
-
-  const { buffer } = file;
-  if (buffer.length > MAX_THUMBNAIL_BYTES) throw new UploadError(413, "Thumbnail exceeds the 5 MiB limit");
-  const type = mimeHeader(file.mimetype);
-  const supported =
-    (type === "image/jpeg" && buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])))
-    || (type === "image/png" && buffer.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")))
-    || (type === "image/gif" && ["GIF87a", "GIF89a"].includes(buffer.toString("ascii", 0, 6)))
-    || (type === "image/webp" && buffer.toString("ascii", 0, 4) === "RIFF"
-      && buffer.toString("ascii", 8, 12) === "WEBP");
-  if (!supported) throw new UploadError(415, "Thumbnail must be a JPEG, PNG, GIF or WebP image");
-  return { buffer, type };
-}
+const { thumbnailInput, verifyImage } = require("../imagePolicy");
 
 async function createUpload(req, res) {
   let storedThumbnail;
@@ -45,6 +17,7 @@ async function createUpload(req, res) {
   try {
     const { title, description, originalName, mime, bytes, type } = uploadMetadata(req.body || {});
     const image = thumbnailInput(req);
+    if (image) await verifyImage(image);
     const rawBucket = process.env.S3_RAW_BUCKET;
     const imageBucket = process.env.S3_PROCESSED_BUCKET;
     if (!process.env.S3_ENDPOINT || !rawBucket || (image && !imageBucket)) {
@@ -91,4 +64,4 @@ async function createUpload(req, res) {
   }
 }
 
-module.exports = { createUpload, thumbnailInput };
+module.exports = { createUpload };

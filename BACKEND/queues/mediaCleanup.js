@@ -1,7 +1,7 @@
 const { createHash, randomUUID } = require("node:crypto");
 const { ListObjectsV2Command, DeleteObjectsCommand, ListMultipartUploadsCommand,
   AbortMultipartUploadCommand } = require("@aws-sdk/client-s3");
-const { thumbnailKey, playlistKey } = require("../modules/video/videoMedia");
+const { thumbnailKey, playlistKey, storedKey } = require("../modules/video/videoMedia");
 
 const kind = "VIDEO_CLEANUP";
 const cleanupId = (id, scope) => "cleanup-" + createHash("sha256").update(JSON.stringify([id, scope])).digest("hex");
@@ -37,7 +37,10 @@ async function retireVideo(tx, id, userId, remove, expired = false) {
     status: { in: ["PENDING", "PROCESSING"] } }, data: {
     status: "CANCELLED", completedAt: new Date(), leaseToken: null, leaseExpiresAt: null,
   } });
-  if (remove) await tx.video.delete({ where: { id } });
+  if (remove) {
+    await tx.subscription.updateMany({ where: { subscribedFromVideoId: id }, data: { subscribedFromVideoId: null } });
+    await tx.video.delete({ where: { id } });
+  }
   else {
     await tx.video.update({ where: { id }, data: { status: "CANCELLED", visibility: "PRIVATE" } });
     await tx.uploadSession.updateMany({ where: { videoId: id }, data: { status: "CANCELLED" } });
@@ -85,6 +88,15 @@ async function sweepPrefix(client, Bucket, Prefix, accept = () => true, multipar
   } while (KeyMarker);
 }
 
+function profileMediaKey(id, value, bucket) {
+  const key = storedKey(value, bucket);
+  for (const folder of ["avatars", "banners"]) {
+    const prefix = folder + "/" + id + "-";
+    if (key?.startsWith(prefix) && /^\d+\.[a-zA-Z0-9]+$/.test(key.slice(prefix.length))) return key;
+  }
+  return null;
+}
+
 async function sweep(db, client, row) {
   const id = row.videoId;
   if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("Invalid cleanup identity");
@@ -92,7 +104,13 @@ async function sweep(db, client, row) {
   if (!raw || !processed) throw new Error("Storage not configured");
   const { kind, prefix, key, processingId, token } = row.metadata || {};
   let video = await db.video.findUnique({ where: { id } });
-  if (kind === "account") {
+  if (kind === "profile") {
+    const bucket = process.env.S3_USER_MEDIA_BUCKET || "user-media";
+    if (profileMediaKey(id, key, bucket) !== key) throw new Error("Invalid profile key");
+    const user = await db.user.findUnique({ where: { id }, select: { avatarUrl: true, channelBanner: true } });
+    if ([user?.avatarUrl, user?.channelBanner].some(value => profileMediaKey(id, value, bucket) === key)) return;
+    await deleteKeys(client, bucket, [key]);
+  } else if (kind === "account") {
     if (await db.user.findUnique({ where: { id } })) throw new Error("Account active");
     const bucket = process.env.S3_USER_MEDIA_BUCKET || "user-media";
     for (const folder of ["avatars", "banners"]) {
@@ -229,4 +247,4 @@ function startCleanup(db, client) {
   void tick();
 }
 
-module.exports = { enqueueCleanup, queueThumbnail, retireVideo, recoverCleanup, startCleanup, deleteKeys, cleanupId };
+module.exports = { enqueueCleanup, queueThumbnail, retireVideo, recoverCleanup, startCleanup, deleteKeys, cleanupId, profileMediaKey };

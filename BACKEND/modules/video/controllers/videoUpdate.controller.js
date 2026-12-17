@@ -12,7 +12,12 @@ const updateVideo = async (req, res) => {
       description,
       visibility,
       scheduledAt
-    } = req.body;
+    } = req.body || {};
+    if (req.body?.thumbnailUrl !== undefined) return res.status(400).json({ message: "Remote thumbnail URLs are disabled" });
+    if ((title !== undefined && (typeof title !== "string" || !title.trim() || title.trim().length > 200)) ||
+        (description !== undefined && (typeof description !== "string" || description.length > 4000))) {
+      return res.status(400).json({ message: "Invalid video metadata" });
+    }
 
     const video = await prisma.video.findUnique({
       where: { id }
@@ -48,7 +53,7 @@ const updateVideo = async (req, res) => {
       where: { id, userId, updatedAt: video.updatedAt, status: { in: [video.status], notIn: ["CANCELLED", "DELETED"] } },
       data: {
         ...(publish && { publishedAt: new Date() }),
-        ...(title !== undefined && { title }),
+        ...(title !== undefined && { title: title.trim() }),
         ...(description !== undefined && { description }),
         ...(visibility !== undefined && { visibility: normalizedVisibility }),
         ...(scheduledAt !== undefined && {
@@ -67,7 +72,7 @@ const updateVideo = async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Update video error:", error);
+    console.error("Update video error:");
     return res.status(500).json({
       success: false,
       message: "Internal server error"

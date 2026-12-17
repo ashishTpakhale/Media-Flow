@@ -35,3 +35,16 @@ test("upload spooling hashes the exact stored bytes and rejects a short stream",
     await assert.rejects(spoolUpload(Readable.from([source]), file, source.length + 1), { status: 422 });
   });
 });
+
+test("media verification bounds concurrent temporary work and releases reservations", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const active = Array.from({ length: 4 }, () => withUploadFile(() => pending));
+  try {
+    await assert.rejects(withUploadFile(() => {}), { status: 503 });
+  } finally {
+    release();
+    await Promise.all(active);
+  }
+  assert.equal(await withUploadFile(() => "available"), "available");
+});

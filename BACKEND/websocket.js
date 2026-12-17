@@ -1,5 +1,6 @@
 const { Server } = require("socket.io")
 const jwt = require("jsonwebtoken")
+const prisma = require("./lib/prisma")
 const Redis = require("ioredis");
 const { getRedisConnection, reportRedisError } = require("./config/redis");
 
@@ -17,13 +18,15 @@ const initializeWebSocket = (server) => {
     },
   })
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token
     if (!token) return next(new Error("Authentication error"))
 
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET)
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] })
+      if (typeof decoded.id !== "string" || !Number.isFinite(decoded.exp) || !await prisma.user.findUnique({ where: { id: decoded.id }, select: { id: true } })) throw new Error()
       socket.userId = decoded.id
+      socket.expiresAt = decoded.exp * 1000
       next()
     } catch (err) {
       next(new Error("Authentication error"))
@@ -31,12 +34,9 @@ const initializeWebSocket = (server) => {
   })
 
   io.on("connection", (socket) => {
-    console.log(`User connected: ${socket.userId}`)
     socket.join(`user:${socket.userId}`)
-
-    socket.on("disconnect", () => {
-      console.log(`User disconnected: ${socket.userId}`)
-    })
+    const timer = setTimeout(() => socket.disconnect(true), Math.max(0, socket.expiresAt - Date.now()))
+    socket.on("disconnect", () => clearTimeout(timer))
   })
 
   return io

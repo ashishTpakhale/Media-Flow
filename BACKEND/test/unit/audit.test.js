@@ -75,3 +75,14 @@ test("runs without application service configuration or outbound sockets", () =>
   const socket = new Socket();
   assert.throws(() => socket.connect(1, "127.0.0.1"), /Socket connections are disabled/);
 });
+
+test("public storage URLs normalize trailing endpoint slashes", () => {
+  const previous = process.env.S3_ENDPOINT;
+  try {
+    process.env.S3_ENDPOINT = "http://127.0.0.1:1/";
+    assert.equal(getPublicStorageUrl("user-media", "avatars/example.png"),
+      "http://127.0.0.1:1/user-media/avatars/example.png");
+  } finally {
+    process.env.S3_ENDPOINT = previous;
+  }
+});

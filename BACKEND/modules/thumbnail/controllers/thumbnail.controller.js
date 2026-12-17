@@ -3,11 +3,8 @@ const { PutObjectCommand, HeadObjectCommand } = require("@aws-sdk/client-s3");
 const prisma = require("../../../lib/prisma");
 const { s3 } = require("../../../config/s3");
 const { videoThumbnail } = require("../../video/videoPresentation");
-const { thumbnailInput } = require("../../video/controllers/upload");
-const fs = require("node:fs/promises");
-const path = require("node:path");
-const { execute } = require("../../../queues/workerMedia");
-const { withUploadFile, UploadError } = require("../../video/uploadPolicy");
+const { thumbnailInput, verifyImage } = require("../../video/imagePolicy");
+const { UploadError } = require("../../video/uploadPolicy");
 const { enqueueCleanup, queueThumbnail } = require("../../../queues/mediaCleanup");
 
 const eligible = ["READY", "UPLOADING", "UPLOAD_FAILED", "PROCESSING_FAILED"];
@@ -21,23 +18,7 @@ async function updateThumbnail(req, res) {
     const video = await prisma.video.findFirst({ where: { id, userId } });
     if (!video) return res.status(404).json({ message: "Video not found" });
     if (!eligible.includes(video.status)) return res.status(409).json({ message: "Video thumbnail is not editable now" });
-    try {
-      await withUploadFile(async file => {
-        await fs.writeFile(file, image.buffer, { mode: 0o600 });
-        const format = { "image/jpeg": "jpeg_pipe", "image/png": "png_pipe",
-          "image/gif": "gif", "image/webp": "webp_pipe" }[image.type];
-        const output = await execute(process.env.FFPROBE_PATH || "ffprobe", [
-          "-v", "error", "-max_alloc", "67108864", "-protocol_whitelist", "file",
-          "-threads", "1", "-f", format, "-select_streams", "v:0", "-read_intervals", "%+#1",
-          "-show_frames", "-show_entries", "frame=width,height", "-of", "json", file,
-        ], path.dirname(file), AbortSignal.timeout(15000));
-        if (!JSON.parse(output).frames?.some(frame => frame.width > 0 && frame.height > 0 &&
-          frame.width * frame.height <= 4096 * 2160)) throw new Error("Invalid frame");
-      });
-    } catch (err) {
-      if (err.code === "ENOENT") return res.status(503).json({ message: "Image verification unavailable" });
-      return res.status(422).json({ message: "Invalid thumbnail image" });
-    }
+    await verifyImage(image);
     const key = "thumbnails/" + id + "-" + randomUUID() + ".jpg";
     const candidate = await enqueueCleanup(prisma, id, key, { kind: "thumbnail", key }, 60000);
     const Bucket = process.env.S3_PROCESSED_BUCKET;

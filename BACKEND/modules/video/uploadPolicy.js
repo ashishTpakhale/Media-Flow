@@ -100,8 +100,12 @@ function uploadPlan(video) {
   throw new UploadError(409, "Unrecognized upload session. Start a new upload");
 }
 
+let activeUploads = 0;
 async function withUploadFile(handler) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "mediaflow-upload-"));
+  if (activeUploads >= 4) throw new UploadError(503, "Media verification is busy. Try again.");
+  activeUploads++;
+  let directory;
+  try { directory = await mkdtemp(path.join(os.tmpdir(), "mediaflow-upload-")); } catch (error) { activeUploads--; throw error; }
   const file = path.join(directory, "video");
   try {
     return await handler(file);
@@ -111,7 +115,7 @@ async function withUploadFile(handler) {
       await rmdir(directory);
     } catch {
       console.warn("Temporary upload cleanup failed");
-    }
+    } finally { activeUploads--; }
   }
 }
 
@@ -159,7 +163,7 @@ async function verifyVideoFile(file, type) {
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR },
     });
     const { frames } = JSON.parse(stdout);
-    if (!frames?.some((frame) => frame.width > 0 && frame.height > 0)) throw new Error("Missing decodable video frame");
+    if (!frames?.some((frame) => frame.width > 0 && frame.height > 0 && frame.width * frame.height <= 4096 * 2160)) throw new Error("Missing decodable video frame");
   } catch (error) {
     if (["ENOENT", "EACCES", "EPERM"].includes(error.code)) {
       throw new UploadError(503, "Video verification is temporarily unavailable");

@@ -2,25 +2,32 @@ const express = require("express");
 const { registerUser, loginUser, updateUser, deleteUser, aboutme, getMyUploadedVideos, getChannelDetails } = require("../controller/authController");
 const { authMiddleware } = require("../../../middleware/authMiddleware");
 const { noStore } = require("../../video/videoAccess");
+const { authenticationLimit } = require("./authRateLimit");
 const upload = require("../../../middleware/upload");
 
 
 const router = express.Router();
+const profileFiles = upload.fields([{ name: "avatar", maxCount: 1 }, { name: "banner", maxCount: 1 }]);
+function readProfileFiles(req, res, next) {
+  profileFiles(req, res, error => {
+    if (!error) return next();
+    return res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ message: "Invalid profile upload" });
+  });
+}
 
 // routes/authRoutes.js
-router.post("/register", registerUser);
-router.get("/aboutme", authMiddleware, aboutme);
-router.post("/login", loginUser);
+router.post("/register", noStore, authenticationLimit("register"), registerUser);
+router.get("/aboutme", noStore, authMiddleware, aboutme);
+router.post("/login", noStore, authenticationLimit("login"), loginUser);
 router.put(
   "/update",
+  noStore,
   authMiddleware,
-  upload.fields([
-    { name: "avatar", maxCount: 1 },
-    { name: "banner", maxCount: 1 }
-  ]),
+  authenticationLimit("profile"),
+  readProfileFiles,
   updateUser
 );
-router.delete("/delete", authMiddleware, deleteUser);
+router.delete("/delete", noStore, authMiddleware, deleteUser);
 router.get("/my-videos", noStore, authMiddleware, getMyUploadedVideos);
 
 router.get("/channel/:channelId", noStore, getChannelDetails);
