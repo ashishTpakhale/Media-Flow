@@ -9,6 +9,7 @@ const rateLimit = require("express-rate-limit");
 const promClient = require("prom-client");
 const { Pushgateway } = promClient;
 const logger = require("./logger");
+const { startProcessingDispatcher } = require("./queues/processingDispatcher");
 
 const { initializeWebSocket } = require("./websocket");
 const authRoutes = require("./modules/auth/routes/authRoutes");
@@ -115,6 +116,7 @@ const PORT = process.env.PORT || 8000;
 
 server.listen(PORT, () => {
   logger.info(`Server running on port ${PORT}`);
+  startProcessingDispatcher();
 });
 
 // ── Self ping ─────────────────────────────────────────

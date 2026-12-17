@@ -1,6 +1,7 @@
 const { PrismaClient } = require("@prisma/client");
 const { DeleteObjectCommand } = require("@aws-sdk/client-s3");
 const { videoQueue } = require("../../../queues/videoQueue");
+const { processingJobId, activeStatuses, jobType } = require("../../../queues/processingJobs");
 const { s3 } = require("../../../config/s3");
 const { removeRawObject } = require("../uploadStorage");
 const { stagingKey } = require("../uploadPolicy");
@@ -42,8 +43,24 @@ const cancelVideo = async (req, res) => {
       return res.json({ message: "Video cancelled", status: "CANCELLED" });
     }
 
-    // Remove queue job if exists
-    await videoQueue.remove(id).catch(() => {});
+    const cancelled = await prisma.$transaction(async (tx) => {
+      const changed = await tx.video.updateMany({
+        where: { id, userId, status: "PROCESSING", processingGeneration: video.processingGeneration },
+        data: { status: "CANCELLED", visibility: "PRIVATE" },
+      });
+      if (!changed.count) return false;
+      await tx.processingJob.updateMany({
+        where: { videoId: id, generation: video.processingGeneration, jobType, status: { in: activeStatuses } },
+        data: { status: "CANCELLED", completedAt: new Date() },
+      });
+      await tx.uploadSession.updateMany({ where: { videoId: id }, data: { status: "CANCELLED" } });
+      return true;
+    });
+    if (!cancelled) return res.status(409).json({ message: "Video state changed. Refresh and try again." });
+
+    // Cancellation is committed even if Redis is down or a worker owns the job.
+    const jobId = video.processingGeneration ? processingJobId(id, video.processingGeneration) : id;
+    void videoQueue.remove(jobId).catch(() => {});
 
     // Delete raw file
     if (video.originalFileUrl) {
@@ -54,16 +71,6 @@ const cancelVideo = async (req, res) => {
         })
       ).catch(() => {});
     }
-
-    await prisma.video.update({
-      where: { id },
-      data: { status: "CANCELLED", visibility: "PRIVATE" },
-    });
-
-    await prisma.uploadSession.updateMany({
-      where: { videoId: id },
-      data: { status: "CANCELLED" },
-    }).catch(() => {});
 
     const { emitVideoUpdate } = require("../../../websocket");
     emitVideoUpdate(userId, id, {

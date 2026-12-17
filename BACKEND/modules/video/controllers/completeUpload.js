@@ -1,5 +1,5 @@
 const prisma = require("../../../lib/prisma");
-const { videoQueue } = require("../../../queues/videoQueue");
+const { createProcessingJob } = require("../../../queues/processingJobs");
 const { emitVideoUpdate } = require("../../../websocket");
 const { UploadError, uploadPlan, TRANSFER_TIMEOUT_MS, UPLOAD_SESSION_MS } = require("../uploadPolicy");
 const { sealUpload, removeRawObject } = require("../uploadStorage");
@@ -14,13 +14,6 @@ async function acknowledgeUpload(res, video) {
   if (!video) throw new UploadError(404, "Video not found");
   if (!["PROCESSING", "PROCESSING_FAILED", "READY"].includes(video.status)) {
     throw new UploadError(409, "This upload session is no longer eligible for completion");
-  }
-  if (video.status === "PROCESSING" && video.processingStage === VERIFIED) {
-    // Until the durable dispatcher is introduced, repeated completion can recover a failed enqueue.
-    // Retrying the same BullMQ job ID cannot create a second logical job.
-    await videoQueue.add("process-video", {
-      videoId: video.id, userId: video.userId, s3Key: video.originalFileUrl,
-    }, { jobId: video.id, attempts: 3, backoff: { type: "exponential", delay: 5000 } });
   }
   return res.json({ videoId: video.id, status: video.status });
 }
@@ -59,14 +52,18 @@ async function completeUpload(req, res) {
             id: video.uploadSession.id, status: "IN_PROGRESS", totalChunks: 1,
             createdAt: { gt: new Date(Date.now() - UPLOAD_SESSION_MS) },
           } } },
-        data: { status: "PROCESSING", processingStage: VERIFIED, uploadProgress: 100, originalFileUrl: plan.canonical },
+        data: { status: "PROCESSING", processingStage: VERIFIED, uploadProgress: 100,
+          originalFileUrl: plan.canonical, processingGeneration: { increment: 1 } },
       });
       if (!changed.count) return null;
       await tx.uploadSession.update({
         where: { id: video.uploadSession.id, status: "IN_PROGRESS" },
         data: { status: "COMPLETED", completedAt: new Date(), uploadedChunks: 1, uploadedBytes: BigInt(plan.bytes) },
       });
-      return { ...video, status: "PROCESSING", processingStage: VERIFIED, originalFileUrl: plan.canonical };
+      const committed = { ...video, status: "PROCESSING", processingStage: VERIFIED,
+        originalFileUrl: plan.canonical, processingGeneration: video.processingGeneration + 1 };
+      await createProcessingJob(tx, committed, committed.processingGeneration);
+      return committed;
     });
 
     if (updated) {

@@ -12,7 +12,9 @@ const jwt = require("jsonwebtoken");
 const Redis = require("ioredis");
 const { PrismaClient } = require("@prisma/client");
 const { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
-const { Queue } = require("bullmq");
+const { Queue, Worker } = require("bullmq");
+const { processingJobId, beginProcessing, finishProcessing } = require("../../queues/processingJobs");
+const { reconcileInstruction, recoverDispatch } = require("../../queues/processingDispatcher");
 
 const { MEDIAFLOW_TEST_POSTGRES_URL, MEDIAFLOW_TEST_REDIS_URL, MEDIAFLOW_TEST_S3_ENDPOINT,
   MEDIAFLOW_TEST_S3_ACCESS_KEY, MEDIAFLOW_TEST_S3_SECRET_KEY } = process.env;
@@ -45,25 +47,29 @@ async function startApi(t, env) {
   let logs = "";
   proc.stdout.on("data", (data) => { logs = (logs + data).slice(-5000); });
   proc.stderr.on("data", (data) => { logs = (logs + data).slice(-5000); });
-  t.after(async () => {
+  let stopped = false;
+  async function stop() {
+    if (stopped) return;
+    stopped = true;
     proc.kill();
     await closed;
     assert.equal(path.dirname(fs.realpathSync(cwd)), tempParent);
     fs.rmSync(cwd, { recursive: true });
-  });
+  }
+  t.after(stop);
   for (let i = 0; i < 100; i++) {
     if (proc.exitCode !== null) assert.fail(logs);
     const ready = await fetch(origin + "/health").catch(() => null);
     if (ready?.ok) {
       await ready.text();
-      return origin;
+      return { origin, stop };
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   assert.fail("Fixture API did not start: " + logs);
 }
 
-async function fixtures(t, apiStorage) {
+async function fixtures(t, apiStorage, apiRedis) {
   const database = loopback(MEDIAFLOW_TEST_POSTGRES_URL, ["postgresql:", "postgres:"]);
   const redisUrl = loopback(MEDIAFLOW_TEST_REDIS_URL, ["redis:"]);
   const endpoint = loopback(MEDIAFLOW_TEST_S3_ENDPOINT, ["http:", "https:"]);
@@ -90,8 +96,10 @@ async function fixtures(t, apiStorage) {
     } finally {
       try {
         await db.video.deleteMany({ where: { id: { in: videoIds } } });
+        const instructions = await db.processingJob.findMany({ where: { videoId: { in: videoIds } } });
+        await db.processingJob.deleteMany({ where: { videoId: { in: videoIds } } });
         await db.user.deleteMany({ where: { id: { in: [owner, other] } } });
-        await Promise.all(videoIds.map((id) => queue.remove(id)));
+        await Promise.all([...videoIds, ...instructions.map((row) => row.id)].map((id) => queue.remove(id)));
         if (redisKeys.length) await redis.del(...redisKeys);
       } finally {
         await db.$disconnect();
@@ -107,13 +115,18 @@ async function fixtures(t, apiStorage) {
   function auth(id) {
     return "Bearer " + jwt.sign({ id }, secret, { expiresIn: 120 });
   }
-  const origin = await startApi(t, {
-    DATABASE_URL: database, REDIS_URL: redisUrl, JWT_SECRET: secret,
+  const apiEnv = {
+    DATABASE_URL: database, REDIS_URL: apiRedis || redisUrl, JWT_SECRET: secret,
     S3_ENDPOINT: apiStorage ? loopback(apiStorage, ["http:", "https:"]) : endpoint, S3_REGION: "us-east-1",
     FFPROBE_PATH: process.env.MEDIAFLOW_TEST_FFPROBE_PATH,
     S3_ACCESS_KEY: MEDIAFLOW_TEST_S3_ACCESS_KEY, S3_SECRET_KEY: MEDIAFLOW_TEST_S3_SECRET_KEY,
     S3_PROCESSED_BUCKET: processed, S3_RAW_BUCKET: raw,
-  });
+  };
+  let api = await startApi(t, apiEnv);
+  async function restart() {
+    await api.stop();
+    api = await startApi(t, { ...apiEnv, REDIS_URL: redisUrl });
+  }
 
   async function addVideo(visibility, settings = {}) {
     const id = randomUUID();
@@ -139,8 +152,8 @@ async function fixtures(t, apiStorage) {
   }
 
   async function request(route, viewer, options = {}) {
-    const url = new URL(route, origin);
-    assert.equal(url.origin, origin, "The API must serve its own media URLs");
+    const url = new URL(route, api.origin);
+    assert.equal(url.origin, api.origin, "The API must serve its own media URLs");
     const response = await fetch(url, {
       ...options,
       headers: { ...(viewer && { Authorization: auth(viewer) }), ...options.headers },
@@ -154,8 +167,18 @@ async function fixtures(t, apiStorage) {
     await redis.set(key, JSON.stringify(value));
   }
 
-  return { db, addVideo, object, request, cache, owner, other, origin, raw, processed, endpoint,
-    auth, trackUpload, s3, queue };
+  return { db, addVideo, object, request, cache, owner, other, origin: api.origin, raw, processed, endpoint,
+    auth, trackUpload, s3, queue, restart };
+}
+
+async function eventually(read) {
+  const deadline = Date.now() + 12_000;
+  do {
+    const result = await read();
+    if (result) return result;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail("Dispatch did not reach the expected state");
 }
 
 const options = { skip: enabled ? false : "Use disposable loopback database, Redis and S3 fixtures", timeout: 60_000 };
@@ -389,10 +412,14 @@ test("direct upload and parallel completion seal one immutable processing input"
   assert.equal(video.uploadSession.status, "COMPLETED");
   assert.equal(video.uploadSession.uploadedBytes, BigInt(body.length));
   assert.equal(video.originalFileUrl, upload.row.originalFileUrl);
-  const job = await f.queue.getJob(video.id);
+  const instructions = await f.db.processingJob.findMany({ where: { videoId: video.id } });
+  assert.equal(instructions.length, 1);
+  assert.equal(instructions[0].generation, 1);
+  assert.equal(instructions[0].id, processingJobId(video.id, 1));
+  const job = await eventually(() => f.queue.getJob(instructions[0].id));
   assert.equal(job.data.s3Key, video.originalFileUrl);
   const waiting = await f.queue.getWaiting();
-  assert.equal(waiting.filter((job) => job.id === video.id).length, 1);
+  assert.equal(waiting.filter((job) => job.id === instructions[0].id).length, 1);
 
   // A still-valid upload URL can write only to staging, never the verified worker key.
   const replay = await put(Buffer.alloc(body.length, 2));
@@ -436,7 +463,7 @@ test("fallback rejects invalid bytes and interrupted uploads before accepting a 
   assert.equal(retry.status, 200, retry.body);
   const result = await f.request("/api/videos/upload/complete", f.owner, json({ videoId: upload.videoId }));
   assert.equal(result.status, 200, result.body);
-  assert.equal((await f.queue.getJob(upload.videoId)).data.s3Key, upload.row.originalFileUrl);
+  assert.equal((await eventually(() => f.queue.getJob(processingJobId(upload.videoId, 1)))).data.s3Key, upload.row.originalFileUrl);
 });
 
 test("a storage outage leaves the upload state retryable", options, async (t) => {
@@ -448,6 +475,7 @@ test("a storage outage leaves the upload state retryable", options, async (t) =>
   assert.equal(state.status, "UPLOADING");
   assert.equal(state.uploadSession.status, "IN_PROGRESS");
   assert.equal(await f.queue.getJob(upload.videoId), undefined);
+  assert.equal(await f.db.processingJob.count({ where: { videoId: upload.videoId } }), 0);
 });
 
 test("expired and cancelled sessions cannot write or complete and progress stays monotonic", uploadOptions, async (t) => {
@@ -464,6 +492,7 @@ test("expired and cancelled sessions cannot write or complete and progress stays
   assert.equal((await fallback(expiry)).status, 409);
   assert.equal((await f.request(complete, f.owner, json({ videoId: expiry.videoId }))).status, 409);
   assert.equal(await f.queue.getJob(expiry.videoId), undefined);
+  assert.equal(await f.db.processingJob.count({ where: { videoId: expiry.videoId } }), 0);
 
   const active = await initialize(f, uploadInfo(body.length));
   const progress = "/api/videos/upload/progress/" + active.videoId;
@@ -480,6 +509,7 @@ test("expired and cancelled sessions cannot write or complete and progress stays
   assert.equal(row.status, "CANCELLED");
   assert.equal(row.uploadSession.status, "CANCELLED");
   assert.equal(await f.queue.getJob(active.videoId), undefined);
+  assert.equal(await f.db.processingJob.count({ where: { videoId: active.videoId } }), 0);
 });
 
 test("an outstanding legacy single-file session is promoted to a separate processing key", uploadOptions, async (t) => {
@@ -495,6 +525,194 @@ test("an outstanding legacy single-file session is promoted to a separate proces
   const promoted = await f.trackUpload(legacy.id);
   assert.notEqual(promoted.originalFileUrl, legacy.originalFileUrl);
   assert.equal(promoted.visibility, "UNLISTED");
-  const job = await f.queue.getJob(legacy.id);
+  const job = await eventually(() => f.queue.getJob(processingJobId(legacy.id, 1)));
   assert.equal(job.data.s3Key, promoted.originalFileUrl);
+});
+
+test("completion commits during Redis outage and restarts dispatch pending work", uploadOptions, async (t) => {
+  const redisTarget = new URL(MEDIAFLOW_TEST_REDIS_URL);
+  let connected = false;
+  const sockets = new Set();
+  const proxy = net.createServer((client) => {
+    if (!connected) return client.destroy();
+    const upstream = net.connect({ host: redisTarget.hostname, port: Number(redisTarget.port) });
+    sockets.add(client);
+    sockets.add(upstream);
+    client.on("error", () => upstream.destroy());
+    upstream.on("error", () => client.destroy());
+    client.on("close", () => { sockets.delete(client); upstream.destroy(); });
+    upstream.on("close", () => { sockets.delete(upstream); client.destroy(); });
+    client.pipe(upstream).pipe(client);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => proxy.close(resolve));
+  });
+  const proxyUrl = new URL(redisTarget.href);
+  proxyUrl.port = String(proxy.address().port);
+  proxyUrl.hostname = "127.0.0.1";
+  const f = await fixtures(t, undefined, proxyUrl.href);
+  const body = fs.readFileSync(mediaFixture);
+  const complete = "/api/videos/upload/complete";
+  async function completeUpload() {
+    const upload = await initialize(f, uploadInfo(body.length));
+    const put = await fetch(upload.uploadUrl, { method: "PUT", headers: upload.uploadHeaders, body });
+    assert.equal(put.status, 200, await put.text());
+    const result = await f.request(complete, f.owner, json({ videoId: upload.videoId }));
+    assert.equal(result.status, 200, result.body);
+    return upload.videoId;
+  }
+  const videoId = await completeUpload();
+  const undispatched = await completeUpload();
+  const cancelled = await completeUpload();
+  const deleted = await completeUpload();
+  const instructionId = processingJobId(videoId, 1);
+  const instruction = await f.db.processingJob.findUniqueOrThrow({ where: { id: instructionId } });
+  assert.equal(instruction.status, "PENDING");
+  assert.equal(instruction.dispatchedAt, null);
+  assert.equal(await f.queue.getJob(instructionId), undefined);
+  assert.equal((await f.request(complete, f.owner, json({ videoId }))).status, 200);
+  assert.equal((await f.request("/api/videos/" + cancelled + "/cancel", f.owner, json({}))).status, 200);
+  await f.db.video.delete({ where: { id: deleted } });
+
+  // Inject a lost response after Redis committed the enqueue, before the DB acknowledgement.
+  const lostAckQueue = {
+    getJob: (id) => f.queue.getJob(id),
+    add: async (...args) => {
+      await f.queue.add(...args);
+      throw new Error("injected lost enqueue acknowledgement");
+    },
+  };
+  await assert.rejects(reconcileInstruction(f.db, lostAckQueue, instruction), /lost enqueue acknowledgement/);
+  assert.equal((await f.db.processingJob.findUniqueOrThrow({ where: { id: instructionId } })).dispatchedAt, null);
+  assert.ok(await f.queue.getJob(instructionId));
+  connected = true;
+  await eventually(async () => (await f.db.processingJob.findUniqueOrThrow({ where: { id: instructionId } })).dispatchedAt);
+  assert.ok(await eventually(() => f.queue.getJob(processingJobId(undispatched, 1))));
+  await eventually(async () => {
+    const row = await f.db.processingJob.findUniqueOrThrow({ where: { id: processingJobId(deleted, 1) } });
+    return row.status === "CANCELLED";
+  });
+  assert.equal((await f.queue.getWaiting()).filter((job) => job.id === instructionId).length, 1);
+  for (const id of [cancelled, deleted]) {
+    const durableId = processingJobId(id, 1);
+    const row = await f.db.processingJob.findUniqueOrThrow({ where: { id: durableId } });
+    assert.equal(row.status, "CANCELLED");
+    assert.equal(await f.queue.getJob(durableId), undefined);
+    assert.equal(await beginProcessing(f.db, {
+      id: durableId, data: { videoId: id, generation: 1, ...row.metadata },
+    }), false);
+  }
+  // Loss of a never-started job is safe to recover under the same identity.
+  connected = false;
+  for (const socket of sockets) socket.destroy();
+  await f.queue.remove(instructionId);
+  await f.restart();
+  assert.ok(await eventually(() => f.queue.getJob(instructionId)));
+});
+
+test("a failed durable instruction insert rolls back upload completion", uploadOptions, async (t) => {
+  const f = await fixtures(t, undefined, "redis://127.0.0.1:1/12");
+  const body = fs.readFileSync(mediaFixture);
+  const upload = await initialize(f, uploadInfo(body.length));
+  const put = await fetch(upload.uploadUrl, { method: "PUT", headers: upload.uploadHeaders, body });
+  assert.equal(put.status, 200, await put.text());
+  const id = processingJobId(upload.videoId, 1);
+  await f.db.processingJob.create({ data: {
+    id, videoId: upload.videoId, generation: 1, jobType: "VIDEO_TRANSCODE", status: "CANCELLED",
+  } });
+  const complete = () => f.request("/api/videos/upload/complete", f.owner, json({ videoId: upload.videoId }));
+  assert.equal((await complete()).status, 503);
+  const row = await f.db.video.findUniqueOrThrow({ where: { id: upload.videoId }, include: { uploadSession: true } });
+  assert.equal(row.status, "UPLOADING");
+  assert.equal(row.processingGeneration, 0);
+  assert.equal(row.uploadSession.status, "IN_PROGRESS");
+  await f.db.processingJob.delete({ where: { id } });
+  assert.equal((await complete()).status, 200);
+  assert.equal((await f.db.processingJob.findUniqueOrThrow({ where: { id } })).status, "PENDING");
+});
+
+test("manual retries have distinct generations and stale jobs cannot mutate video state", options, async (t) => {
+  const f = await fixtures(t);
+  const video = await f.addVideo("UNLISTED", {
+    status: "PROCESSING_FAILED", processingStage: "FAILED", processingGeneration: 1, processingAttempts: 3,
+  });
+  const oldId = processingJobId(video.id, 1);
+  await f.db.processingJob.create({ data: {
+    id: oldId, videoId: video.id, generation: 1, jobType: "VIDEO_TRANSCODE", status: "FAILED",
+    metadata: { userId: f.owner, s3Key: video.originalFileUrl },
+  } });
+  const oldJob = await f.queue.add("process-video", {
+    videoId: video.id, userId: f.owner, s3Key: video.originalFileUrl, generation: 1,
+  }, { jobId: oldId });
+  const route = "/api/videos/" + video.id + "/retry-processing";
+  assert.equal((await f.request(route, f.other, json({}))).status, 404);
+  const responses = await Promise.all(Array.from({ length: 4 }, () => f.request(route, f.owner, json({}))));
+  for (const response of responses) assert.equal(response.status, 200, response.body);
+  const id2 = processingJobId(video.id, 2);
+  const job = await eventually(() => f.queue.getJob(id2));
+  assert.ok(await f.queue.getJob(oldId));
+  assert.equal(await beginProcessing(f.db, oldJob), false);
+  assert.equal(await finishProcessing(f.db, oldJob, { status: "READY" }, "COMPLETED", 1), false);
+  assert.equal(await beginProcessing(f.db, job), true);
+  assert.equal(await finishProcessing(f.db, job, { processingStage: "RETRYING", processingAttempts: 1 }, null, 1), true);
+  assert.equal((await f.db.processingJob.findUniqueOrThrow({ where: { id: id2 } })).attempts, 1);
+  assert.equal(await beginProcessing(f.db, job), true);
+  assert.equal(await finishProcessing(f.db, job, { status: "READY", errorMessage: null }, "COMPLETED", 2), true);
+  const row = await f.db.video.findUniqueOrThrow({ where: { id: video.id } });
+  assert.equal(row.processingGeneration, 2);
+  assert.equal(row.visibility, "UNLISTED");
+  assert.equal(row.status, "READY");
+  assert.equal((await f.db.processingJob.findUniqueOrThrow({ where: { id: id2 } })).status, "COMPLETED");
+  assert.equal(await beginProcessing(f.db, job), false);
+});
+
+test("a retained terminal BullMQ job is reconciled without re-enqueueing it", options, async (t) => {
+  const f = await fixtures(t, undefined, "redis://127.0.0.1:1/12");
+  const video = await f.addVideo("PRIVATE", { status: "PROCESSING", processingGeneration: 1 });
+  const id = processingJobId(video.id, 1);
+  const instruction = await f.db.processingJob.create({ data: {
+    id, videoId: video.id, generation: 1, jobType: "VIDEO_TRANSCODE",
+    metadata: { userId: f.owner, s3Key: video.originalFileUrl },
+  } });
+  const job = await f.queue.add("process-video", {
+    videoId: video.id, userId: f.owner, s3Key: video.originalFileUrl, generation: 1,
+  }, { jobId: id, attempts: 1 });
+  const connection = new Redis(MEDIAFLOW_TEST_REDIS_URL, { maxRetriesPerRequest: null });
+  const worker = new Worker("video-processing", async () => { throw new Error("injected terminal failure"); },
+    { connection });
+  try {
+    await eventually(async () => (await job.getState()) === "failed");
+  } finally {
+    await worker.close();
+    connection.disconnect();
+  }
+  await reconcileInstruction(f.db, f.queue, instruction);
+  await reconcileInstruction(f.db, f.queue, instruction);
+  assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: video.id } })).status, "PROCESSING_FAILED");
+  assert.equal((await f.db.processingJob.findUniqueOrThrow({ where: { id } })).status, "FAILED");
+  assert.equal(await job.getState(), "failed");
+  assert.equal((await f.queue.getJob(id)).attemptsMade, 1);
+});
+
+test("concurrent dispatchers adopt a legacy queued video only once", options, async (t) => {
+  const f = await fixtures(t, undefined, "redis://127.0.0.1:1/12");
+  const video = await f.addVideo("PRIVATE", {
+    status: "PROCESSING", processingStage: "UPLOAD_VERIFIED", processingGeneration: 0,
+  });
+  const existing = await f.addVideo("PRIVATE", {
+    status: "PROCESSING", processingStage: "UPLOAD_VERIFIED", processingGeneration: 0,
+  });
+  await f.queue.add("process-video", {
+    videoId: existing.id, userId: f.owner, s3Key: existing.originalFileUrl,
+  }, { jobId: existing.id });
+  await Promise.all([recoverDispatch(f.db, f.queue), recoverDispatch(f.db, f.queue)]);
+  const rows = await f.db.processingJob.findMany({ where: { videoId: video.id } });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].generation, 1);
+  assert.equal((await f.queue.getWaiting()).filter((job) => job.id === rows[0].id).length, 1);
+  assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: existing.id } })).processingGeneration, 0);
+  assert.equal(await f.db.processingJob.count({ where: { videoId: existing.id } }), 0);
 });

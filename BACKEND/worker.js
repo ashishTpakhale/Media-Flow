@@ -20,6 +20,7 @@ const {
   const ffmpeg = require("fluent-ffmpeg");
   const { publishVideoUpdate } = require("./redis/publisher");
   const { getRedisConnection, reportRedisError } = require("./config/redis");
+  const { currentVideo: currentGeneration, beginProcessing, finishProcessing } = require("./queues/processingJobs");
 
   const execPromise = promisify(exec);
   const prisma = new PrismaClient();
@@ -113,37 +114,18 @@ const getVideoMetadata = (filePath) => {
     "video-processing",
     async (job) => {
       const { videoId, userId, s3Key } = job.data;
+      if (!await beginProcessing(prisma, job)) return;
       console.log(`Processing video: ${videoId}`);
       logger.info({ event: "job_started", videoId, userId });
 
       console.log(`S3 Key: ${s3Key}`);
 
-      const localInput = path.join(BASE_TEMP_DIR, `${videoId}-input.mp4`);
-      const outputDir = path.join(BASE_TEMP_DIR, videoId);
-      const thumbnailPath = path.join(BASE_TEMP_DIR, `${videoId}-thumb.jpg`);
+      const localInput = path.join(BASE_TEMP_DIR, `${job.id}-input.mp4`);
+      const outputDir = path.join(BASE_TEMP_DIR, job.id);
+      const thumbnailPath = path.join(BASE_TEMP_DIR, `${job.id}-thumb.jpg`);
       let videoDuration = null;
 
       try {
-        // CHECK IF VIDEO EXISTS FIRST
-        const videoExists = await prisma.video.findUnique({
-          where: { id: videoId },
-        });
-        if (!videoExists) {
-          console.error(` Video ${videoId} NOT FOUND in database`);
-          return; // Exit job without error
-        }
-
-        console.log(` Video ${videoId} found, processing...`);
-
-        // UPDATE STATUS
-        await prisma.video.update({
-          where: { id: videoId },
-          data: {
-            status: "PROCESSING",
-            processingStage: "DOWNLOAD",
-          },
-        });
-
         // DOWNLOAD FROM S3
         console.log(`Downloading video from S3...`);
         const rawObject = await s3.send(
@@ -219,7 +201,7 @@ const getVideoMetadata = (filePath) => {
             const thumbUrl = getPublicStorageUrl(process.env.S3_PROCESSED_BUCKET, thumbKey);
 
             const updateResult = await prisma.video.update({
-              where: { id: videoId },
+              where: currentGeneration(job),
               data: { thumbnailUrl: thumbUrl },
             });
             
@@ -253,7 +235,7 @@ hasAudio = _hasAudio;
           // Update database with duration
           console.log(` [DB] Updating database with duration: ${videoDuration}`);
           const updateResult = await prisma.video.update({
-            where: { id: videoId },
+            where: currentGeneration(job),
             data: { duration: videoDuration },
           });
           console.log(` [DB] Update result - duration field: ${updateResult.duration}`);
@@ -282,7 +264,7 @@ const endTranscode = transcodeDuration.startTimer();
 
         // TRANSCODE (HLS)
         await prisma.video.update({
-          where: { id: videoId },
+          where: currentGeneration(job),
           data: { processingStage: "TRANSCODE" },
         });
 
@@ -315,7 +297,7 @@ const ffmpegCommand = `ffmpeg -y -i "${localInput}" \
 
         // UPLOAD PROCESSED FILES
         await prisma.video.update({
-          where: { id: videoId },
+          where: currentGeneration(job),
           data: { processingStage: "UPLOAD" },
         });
 
@@ -348,17 +330,16 @@ endTranscode();
         console.log(` [FINAL] Duration value being set: ${videoDuration}`);
         console.log(` [FINAL] Duration type: ${typeof videoDuration}`);
         
-        const finalUpdate = await prisma.video.update({
-          where: { id: videoId },
-          data: {
+        const published = await finishProcessing(prisma, job, {
             status: "READY",
             processingStage: "FINALIZE",
             masterPlaylist: `videos/${videoId}/master.m3u8`,
             duration: videoDuration,
-          },
-        });
+            errorMessage: null,
+        }, "COMPLETED", job.attemptsMade + 1);
+        if (!published) return;
         
-        console.log(` [FINAL] Final update result - duration: ${finalUpdate.duration}`);
+        console.log(` [FINAL] Final update result - duration: ${videoDuration}`);
         
         // Final verification
         const finalVerify = await prisma.video.findUnique({
@@ -384,34 +365,24 @@ endTranscode();
         logger.error({ event: "job_failed", videoId, error: error.message });
         // Check if video exists before updating
         try {
-          const videoExists = await prisma.video.findUnique({
-            where: { id: videoId },
-          });
-        if (videoExists) {
           const maxAttempts = job.opts?.attempts || 1;
           const isFinalAttempt = (job.attemptsMade + 1) >= maxAttempts;
 
-          await prisma.video.update({
-            where: { id: videoId },
-            data: {
+          const changed = await finishProcessing(prisma, job, {
               status: isFinalAttempt ? "PROCESSING_FAILED" : "PROCESSING",
               processingStage: isFinalAttempt ? "FAILED" : "RETRYING",
               errorMessage: error.message,
-              processingAttempts: { increment: 1 },
+              processingAttempts: job.attemptsMade + 1,
               lastProcessedAt: new Date(),
-            },
-          });
+          }, isFinalAttempt ? "FAILED" : null, job.attemptsMade + 1);
 
-          publishVideoUpdate(userId, videoId, {
+          if (changed) publishVideoUpdate(userId, videoId, {
             status: isFinalAttempt ? "PROCESSING_FAILED" : "PROCESSING",
             processingStage: isFinalAttempt ? "FAILED" : "RETRYING",
             error: error.message,
             attemptsMade: job.attemptsMade + 1,
             maxAttempts,
           });
-        } else {
-          console.error(` Cannot update - video ${videoId} doesn't exist`);
-        }
       } catch (updateError) {
         console.error(` Error updating video status:`, updateError.message);
       }
