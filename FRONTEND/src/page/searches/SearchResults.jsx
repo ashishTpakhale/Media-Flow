@@ -59,9 +59,9 @@ const SearchResultsPage = () => {
           nextCursor: res.data.nextCursor,
         })
       }
-    } catch (err) {
+    } catch {
       if (signal?.aborted) return
-      console.error("Search error:", err)
+      console.error("Search error:")
       setError("Failed to load search results")
     } finally {
       if (!signal?.aborted) setLoading(false)

@@ -84,10 +84,10 @@ const HlsPlayer = ({ src, token, videoId, onPlay, onPause, onEnded }) => {
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             networkRetries++
             if (networkRetries <= 3) {
-              console.warn(`HLS Network error (attempt ${networkRetries}/3), retrying...`, data)
+              console.warn(`HLS Network error (attempt ${networkRetries}/3), retrying...`)
               hls.startLoad()
             } else {
-              console.error("HLS fatal network error: stream could not be loaded from", src)
+              console.error("HLS fatal network error: stream could not be loaded from")
               setLoading(false)
               hls.destroy()
             }

@@ -40,8 +40,8 @@ export const useViewTracking = (id, token, API_BASE) => {
         { watchDuration: duration },
         { headers: { Authorization: `Bearer ${token}` } }
       )
-    } catch (err) {
-      console.error("Failed to update watch time:", err.message)
+    } catch {
+      console.error("Failed to update watch time:")
     }
   }, [id, token, API_BASE])
 
@@ -58,8 +58,8 @@ export const useViewTracking = (id, token, API_BASE) => {
         { headers: { Authorization: `Bearer ${token}` } }
       )
       lastSentRef.current = duration
-    } catch (err) {
-      console.error("Failed to record view:", err.message)
+    } catch {
+      console.error("Failed to record view:")
       sentViewRef.current = false
     }
   }

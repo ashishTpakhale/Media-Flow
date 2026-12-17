@@ -19,8 +19,8 @@ export const useUser = () => {
         localStorage.setItem("userData", JSON.stringify(freshUser));
         setUser(freshUser);
 
-      } catch (err) {
-        console.error("User fetch failed:", err);
+      } catch {
+        console.error("User fetch failed:");
       }
     };
 

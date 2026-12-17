@@ -2,6 +2,7 @@ require("dotenv").config();
 
 const express = require("express");
 const http = require("http");
+const { timingSafeEqual } = require("node:crypto");
 const cors = require("cors");
 const cron = require("node-cron");
 const axios = require("axios");
@@ -25,7 +26,16 @@ const apiRequestDuration = new promClient.Histogram({
   labelNames: ["method", "route", "status"],
   buckets: [0.05, 0.1, 0.3, 0.5, 1, 2, 5],
 });
+if (!process.env.JWT_SECRET || (process.env.NODE_ENV === "production" &&
+    Buffer.byteLength(process.env.JWT_SECRET) < 32)) throw new Error("A sufficiently long JWT_SECRET is required");
 const app = express();
+const proxyHops = process.env.TRUST_PROXY_HOPS || "0";
+if (!/^[0-5]$/.test(proxyHops)) throw new Error("TRUST_PROXY_HOPS must be between 0 and 5");
+app.set("trust proxy", Number(proxyHops));
+app.use((req, res, next) => {
+  if (proxyHops === "0") delete req.headers["x-forwarded-for"];
+  next();
+});
 const server = http.createServer(app);
 
 // ── Rate limiting ─────────────────────────────────────
@@ -43,6 +53,7 @@ const uploadLimiter = rateLimit({
 
 const rawOrigins = process.env.CLIENT_URL || "http://localhost:5173,http://localhost:3000";
 const allowedOrigins = rawOrigins.split(",").map((o) => o.trim());
+if (process.env.NODE_ENV === "production" && allowedOrigins.includes("*")) throw new Error("Explicit client origins are required in production");
 
 app.use(
   cors({
@@ -50,16 +61,16 @@ app.use(
       if (!origin || allowedOrigins.includes("*") || allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
-      return callback(new Error(`CORS policy violation: origin ${origin} not allowed`));
+      return callback(Object.assign(new Error("Origin denied"), { status: 403 }));
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
   })
 );
-app.use(express.json());
 app.use("/api", limiter);
 app.use("/api/videos/upload", uploadLimiter);
+app.use(express.json({ limit: "100kb" }));
 
 // ── Request duration metrics ──────────────────────────
 app.use((req, res, next) => {
@@ -68,7 +79,7 @@ app.use((req, res, next) => {
   res.on("finish", () => {
     end({
       method: req.method,
-      route: req.route?.path || req.path,
+      route: String(req.route?.path || "unmatched"),
       status: res.statusCode,
     });
   });
@@ -78,7 +89,7 @@ app.use((req, res, next) => {
 
 // ── Request logging ───────────────────────────────────
 app.use((req, res, next) => {
-  logger.info({ method: req.method, url: req.url, ip: req.ip });
+  res.on("finish", () => logger.info({ method: req.method, route: String(req.route?.path || "unmatched"), status: res.statusCode }));
   next();
 });
 
@@ -101,15 +112,24 @@ app.get("/health", (req, res) => {
 });
 
 // ── Prometheus metrics endpoint ───────────────────────
-app.get("/metrics", async (req, res) => {
-res.set("Content-Type", promClient.register.contentType);
-res.end(await promClient.register.metrics());
+app.get("/metrics", async (req, res, next) => {
+  const configured = process.env.METRICS_TOKEN;
+  if (!configured) return res.status(404).end();
+  const expected = Buffer.from("Bearer " + configured);
+  const supplied = Buffer.from(req.headers.authorization || "");
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(401).end();
+  try {
+    res.set("Content-Type", promClient.register.contentType);
+    res.end(await promClient.register.metrics());
+  } catch (error) { next(error); }
 });
 
 // ── Error handling ────────────────────────────────────
 app.use((err, req, res, next) => {
-  logger.error({ message: err.message, stack: err.stack, url: req.url });
-  res.status(500).json({ message: "Something went wrong!" });
+  if (res.headersSent) return res.destroy();
+  const status = [400, 403, 413, 415, 422, 429, 503].includes(err.status) ? err.status : 500;
+  logger.error({ event: "request_failed", method: req.method, route: String(req.route?.path || "unmatched"), status });
+  res.status(status).json({ message: status === 413 ? "Request too large" : status === 403 ? "Request denied" : status === 400 ? "Invalid request" : "Request could not be completed" });
 });
 
 const PORT = process.env.PORT || 8000;

@@ -29,8 +29,8 @@ const HistoryPage = () => {
       if (signal.aborted) return
       setHistory(data)
       setNextCursor(res.data.nextCursor ?? null)
-    } catch (err) {
-      if (!signal.aborted) console.error("Fetch history error:", err)
+    } catch {
+      if (!signal.aborted) console.error("Fetch history error:")
     } finally {
       if (!signal.aborted) setLoading(false)
     }
@@ -48,8 +48,8 @@ const HistoryPage = () => {
         headers: { Authorization: `Bearer ${token}` },
       })
       setHistory(prev => prev.filter(item => item.videoId !== videoId))
-    } catch (err) {
-      console.error("Delete error:", err)
+    } catch {
+      console.error("Delete error:")
     }
   }
 
@@ -62,8 +62,8 @@ const HistoryPage = () => {
       setAnchors([null])
       setNextCursor(null)
       setPage(1)
-    } catch (err) {
-      console.error("Clear history error:", err)
+    } catch {
+      console.error("Clear history error:")
     }
   }
 

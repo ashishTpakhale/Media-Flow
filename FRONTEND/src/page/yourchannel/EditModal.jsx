@@ -34,8 +34,8 @@ const token = localStorage.getItem("token")
             const data = await response.json()
             setUserProfile(data.data)
           }
-        } catch (error) {
-          console.error("Failed to fetch profile:", error)
+        } catch {
+          console.error("Failed to fetch profile:")
         }
       }
       fetchProfile()

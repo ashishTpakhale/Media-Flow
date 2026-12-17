@@ -51,7 +51,7 @@ async function processVideo(job, lock) {
       void publishVideoUpdate(userId, videoId, { ...update, error: update.errorMessage,
         attemptsMade: lease.attempt, maxAttempts: lease.max });
     }
-    logger.error({ event: "processing_failure", videoId, attempt: lease.attempt, code: error.name });
+    logger.error({ event: "processing_failure", videoId, attempt: lease.attempt, code: "processing_failed" });
     throw new Error(update.errorMessage);
   } finally {
     clearInterval(timer);
@@ -72,10 +72,10 @@ worker.on("error", (error) => reportRedisError("worker", error));
   logger.info({ event: "job_completed", jobId: job.id });
 });
 
-  worker.on("failed", (job, err) => {
-    console.error(`Job ${job?.id} failed:`, err.message);
+  worker.on("failed", (job) => {
+    console.error("Processing job failed");
  failedJobsCounter.inc();
-  logger.error({ event: "job_failed", jobId: job?.id, error: err.message });
+  logger.error({ event: "job_failed", jobId: job?.id });
 }); 
   console.log("Video processing worker started");
 
@@ -103,7 +103,7 @@ cron.schedule("*/14 * * * *", async () => {
     await axios.get(`${process.env.WORKER_URL}/health`);
     console.log("Worker self-ping ok");
   } catch (err) {
-    console.log("Worker self-ping failed:", err.message);
+    console.log("Worker self-ping failed");
   }
 });
 

@@ -60,7 +60,7 @@ const getHomeFeed = async (req, res) => {
       nextCursor,
     });
   } catch (err) {
-    console.error("Home feed error:", err);
+    console.error("Home feed error:");
     res.status(500).json({ message: "Failed to load feed" });
   }
 };
@@ -73,7 +73,7 @@ const getTrendingFeed = async (req, res) => {
       videos: await discoverableCards(videos),
     });
   } catch (err) {
-    console.error("Trending feed error:", err);
+    console.error("Trending feed error:");
     res.status(500).json({ message: "Failed to load trending feed" });
   }
 };
@@ -85,7 +85,7 @@ const getHybridHomeFeed = async (req, res) => {
 
     res.json({ videos: await discoverableCards(videos) });
   } catch (err) {
-    console.error("Hybrid feed error:", err);
+    console.error("Hybrid feed error:");
     res.status(500).json({ message: "Failed to load hybrid feed" });
   }
 };
@@ -106,7 +106,7 @@ const deleteHistoryItem = async (req, res) => {
 
     return res.json({ message: "History item deleted" });
   } catch (error) {
-    console.error("Delete history error:", error);
+    console.error("Delete history error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -120,7 +120,7 @@ const clearAllHistory = async (req, res) => {
 
     return res.json({ message: "All history cleared" });
   } catch (error) {
-    console.error("Clear history error:", error);
+    console.error("Clear history error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -167,7 +167,7 @@ const getWatchHistory = async (req, res) => {
 
 
   } catch (error) {
-    console.error("History Feed Error:", error);
+    console.error("History Feed Error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };

@@ -64,9 +64,9 @@ export const useVideoData = (id, token, API_BASE) => {
           setSubscriberCount(subCountRes.value?.data?.subscribers || 0)
           setSubscribed(subCheckRes.value?.data?.subscribed || false)
         }
-      } catch (err) {
+      } catch {
         if (!controller.signal.aborted) {
-          console.error("Watch load failed:", err)
+          console.error("Watch load failed:")
           setVideo(null)
         }
       } finally {

@@ -38,8 +38,8 @@ export const useVideoActions = (
         ...prev,
         likes: res.data.totalLikes,
       }))
-    } catch (err) {
-      console.error("Failed to refresh likes:", err)
+    } catch {
+      console.error("Failed to refresh likes:")
     }
   }
 
@@ -83,7 +83,7 @@ export const useVideoActions = (
       await refreshVideoLikes()
     } catch (err) {
       if (err.response?.status === 401) signIn()
-      else console.error("Like action failed:", err)
+      else console.error("Like action failed:")
     }
   }
 
@@ -110,8 +110,8 @@ export const useVideoActions = (
             likes: Math.max((prev.likes || 1) - 1, 0),
           }))
           await refreshVideoLikes()
-        } catch (err) {
-          console.error("Unlike on dislike failed:", err)
+        } catch {
+          console.error("Unlike on dislike failed:")
         }
       }
     }
@@ -154,7 +154,7 @@ export const useVideoActions = (
       }
     } catch (err) {
       if (err.response?.status === 401) signIn()
-      else console.error("Subscription action failed:", err)
+      else console.error("Subscription action failed:")
     }
   }
 

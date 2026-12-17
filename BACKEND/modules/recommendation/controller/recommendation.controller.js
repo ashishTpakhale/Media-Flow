@@ -13,7 +13,7 @@ const getRelated = async (req, res) => {
       videos: await discoverableCards(videos),
     });
   } catch (err) {
-    console.error("Related videos error:", err);
+    console.error("Related videos error:");
     res.status(500).json({ message: "Failed to load recommendations" });
   }
 };

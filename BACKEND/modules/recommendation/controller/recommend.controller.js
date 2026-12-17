@@ -12,7 +12,7 @@ const getWatchRecommendations = async (req, res) => {
 
     res.json({ videos: await discoverableCards(videos) });
   } catch (err) {
-    console.error("Watch recommendations error:", err);
+    console.error("Watch recommendations error:");
     res.status(500).json({ message: "Failed to load recommendations" });
   }
 };

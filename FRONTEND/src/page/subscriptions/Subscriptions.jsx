@@ -35,8 +35,8 @@ const Subscriptions = () => {
         setChannels(subs.map(sub => sub.channel))
 
         setVideos(videoRes.data.videos || [])
-      } catch (err) {
-        console.error("Subscriptions load failed:", err)
+      } catch {
+        console.error("Subscriptions load failed:")
       } finally {
         setLoading(false)
       }
@@ -51,8 +51,8 @@ const Subscriptions = () => {
       })
       setChannels(prev => prev.filter(c => c.id !== channelId))
       setVideos(prev => prev.filter(v => v.user?.id !== channelId))
-    } catch (err) {
-      console.error("Unsubscribe failed:", err)
+    } catch {
+      console.error("Unsubscribe failed:")
     }
   }
 

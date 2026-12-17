@@ -52,7 +52,7 @@ const initChunkSession = async (req, res) => {
       chunkSize: Number(session.chunkSize),
     });
   } catch (err) {
-    console.error("initChunkSession error:", err);
+    console.error("initChunkSession error:");
     res.status(500).json({ message: "Failed to initialize chunk session" });
   }
 };
@@ -92,7 +92,7 @@ const getChunkUploadUrl = async (req, res) => {
       chunkIndex,
     });
   } catch (err) {
-    console.error("getChunkUploadUrl error:", err);
+    console.error("getChunkUploadUrl error:");
     res.status(500).json({ message: "Failed to generate chunk URL" });
   }
 };
@@ -163,7 +163,7 @@ const recordChunkUploaded = async (req, res) => {
       totalChunks: session.totalChunks,
     });
   } catch (err) {
-    console.error("recordChunkUploaded error:", err);
+    console.error("recordChunkUploaded error:");
     res.status(500).json({ message: "Failed to record chunk" });
   }
 };

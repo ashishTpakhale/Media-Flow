@@ -18,7 +18,7 @@ const getAutoplayNext = async (req, res) => {
     const [current] = await discoverableCards([nextVideo]);
     res.json({ next: current ? { ...current, autoplayReason: nextVideo.autoplayReason } : null });
   } catch (err) {
-    console.error("Autoplay error:", err);
+    console.error("Autoplay error:");
     res.status(500).json({ message: "Autoplay failed" });
   }
 };

@@ -89,7 +89,7 @@ const ChannelPage = () => {
       setEditModalOpen(false);
       loadVideos();
     } catch (err) {
-      console.error(err);
+      console.error("Request failed");
       alert(err.message || "Failed to update video");
     } finally {
       setUpdating(false);
@@ -104,8 +104,8 @@ const ChannelPage = () => {
       const data = await response.json();
 
       setSubscriberCount(data.subscribers || 0);
-    } catch (error) {
-      console.error('Error loading subscriber count:', error);
+    } catch {
+      console.error('Error loading subscriber count:');
     }
   }, [channelId]);
 
@@ -120,8 +120,8 @@ const ChannelPage = () => {
 
       const data = await response.json();
       if (sequence === requestSequence.current) setVideos(data.videos || []);
-    } catch (error) {
-      console.error('Error loading videos:', error);
+    } catch {
+      console.error('Error loading videos:');
       // Retain the last successful owner list during a transient failure.
     } finally {
       if (sequence === requestSequence.current) setLoading(false);
@@ -140,8 +140,8 @@ const ChannelPage = () => {
       setAboutData(data);
        setChannelData(data.data);
        setChannelId(data.data?.id);
-    } catch (error) {
-      console.error('Error loading about info:', error);
+    } catch {
+      console.error('Error loading about info:');
     }
   }, []);
 
@@ -208,8 +208,8 @@ const ChannelPage = () => {
       alert('Thumbnail updated successfully!');
       setEditModalOpen(false);
       loadVideos();
-    } catch (error) {
-      console.error('Error updating thumbnail:', error);
+    } catch {
+      console.error('Error updating thumbnail:');
       alert('Failed to update thumbnail. Please try again.');
     } finally {
       setUpdating(false);
@@ -232,8 +232,8 @@ const ChannelPage = () => {
       alert('Thumbnail removed successfully!');
       setEditModalOpen(false);
       loadVideos();
-    } catch (error) {
-      console.error('Error removing thumbnail:', error);
+    } catch {
+      console.error('Error removing thumbnail:');
       alert('Failed to remove thumbnail. Please try again.');
     } finally {
       setUpdating(false);

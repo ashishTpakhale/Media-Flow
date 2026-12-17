@@ -32,8 +32,8 @@ const ChannelPageview = () => {
       setChannel(data.channel);
       setVideos(data.videos);
       setSubscriberCount(data.channel.subscriberCount || 0);
-    } catch (err) {
-      console.error(err);
+    } catch {
+      console.error("Request failed");
     } finally {
       setLoading(false);
     }
@@ -49,8 +49,8 @@ const ChannelPageview = () => {
       );
       const data = await res.json();
       setIsSubscribed(data.subscribed);
-    } catch (err) {
-      console.error(err);
+    } catch {
+      console.error("Request failed");
     }
   }, [channelId, authHeaders]);
 
@@ -82,8 +82,8 @@ const ChannelPageview = () => {
         headers: authHeaders(),
       });
       if (!response.ok) throw new Error("Subscription update failed");
-    } catch (err) {
-      console.error(err);
+    } catch {
+      console.error("Request failed");
 
       // rollback on error
       setIsSubscribed(prevSubscribed);

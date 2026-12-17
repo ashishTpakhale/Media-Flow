@@ -68,8 +68,8 @@ const EditChannelModal = ({ user, onClose, onUpdated }) => {
 
       onUpdated(res.data.user)
       onClose()
-    } catch (error) {
-      console.error("Error updating channel:", error)
+    } catch {
+      console.error("Error updating channel:")
       alert("Failed to update channel. Please try again.")
     } finally {
       setLoading(false)

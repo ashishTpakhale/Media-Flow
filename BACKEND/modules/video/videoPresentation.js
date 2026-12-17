@@ -38,8 +38,8 @@ function ownerVideo(video) {
     ...videoCard(video),
     fileSize: video.fileSize, scheduledAt: video.scheduledAt, uploadProgress: video.uploadProgress,
     processingStage: video.processingStage, processingGeneration: video.processingGeneration,
-    processingAttempts: video.processingAttempts, errorCode: video.errorCode,
-    errorMessage: video.errorMessage, updatedAt: video.updatedAt,
+    processingAttempts: video.processingAttempts,
+    errorMessage: video.errorMessage ? "Video processing failed. Retry processing." : null, updatedAt: video.updatedAt,
   };
 }
 

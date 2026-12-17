@@ -39,7 +39,7 @@ const VideoAnalyticsPage = () => {
         const data = await res.json()
         setAnalytics(data)
       } catch (err) {
-        console.error(err)
+        console.error("Request failed")
         setError(err.message || "An unexpected error occurred")
       } finally {
         setLoading(false)

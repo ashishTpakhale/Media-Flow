@@ -218,8 +218,8 @@ const CommentItem = ({
       else setReplies((prev) => [...prev, ...data.replies])
       setRepliesTotal(data.pagination.total)
       setRepliesPage(page)
-    } catch (err) {
-      console.error("loadReplies error:", err)
+    } catch {
+      console.error("loadReplies error:")
     } finally {
       setLoadingReplies(false)
     }
@@ -245,8 +245,8 @@ const CommentItem = ({
       setRepliesTotal((prev) => prev + 1)
       setShowReplies(true)
       setReplying(false)
-    } catch (err) {
-      console.error("handleReplySubmit error:", err)
+    } catch {
+      console.error("handleReplySubmit error:")
     }
   }
 
@@ -259,8 +259,8 @@ const CommentItem = ({
       )
       onUpdated?.(data)
       setEditing(false)
-    } catch (err) {
-      console.error("handleEditSubmit error:", err)
+    } catch {
+      console.error("handleEditSubmit error:")
     }
   }
 
@@ -272,8 +272,8 @@ const CommentItem = ({
         headers: { Authorization: `Bearer ${token}` },
       })
       onDeleted?.(comment.id)
-    } catch (err) {
-      console.error("handleDelete error:", err)
+    } catch {
+      console.error("handleDelete error:")
     }
   }
 
@@ -531,8 +531,8 @@ const CommentSection = ({ videoId, currentUser, token, initialCount = 0 }) => {
       )
       setComments((prev) => [data, ...prev])
       setTotal((prev) => prev + 1)
-    } catch (err) {
-      console.error("handleNewComment error:", err)
+    } catch {
+      console.error("handleNewComment error:")
     }
   }
 

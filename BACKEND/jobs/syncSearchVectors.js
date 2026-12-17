@@ -31,8 +31,8 @@ async function syncSearchVectors() {
     console.log(`--> Updated searchVector for ${userCount} users.`);
     return { success: true, videoCount, userCount };
   } catch (error) {
-    console.error("Error syncing search vectors:", error.message);
-    return { success: false, error: error.message };
+    console.error("Error syncing search vectors");
+    return { success: false, error: "Search synchronization failed" };
   } finally {
     await prisma.$disconnect();
   }

@@ -201,8 +201,8 @@ const VideoUpload = () => {
                 { progress: progressPercent },
                 { headers: { Authorization: `Bearer ${token}` } }
               )
-            } catch (err) {
-              console.error("⚠️ Progress report failed:", err)
+            } catch {
+              console.error("⚠️ Progress report failed:")
               // Don't fail the upload if progress reporting fails
             }
           }
