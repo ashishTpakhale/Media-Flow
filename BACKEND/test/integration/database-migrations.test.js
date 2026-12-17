@@ -310,3 +310,26 @@ test("processing generations are unique and cleanup work survives video deletion
     SELECT "leaseToken" FROM "ProcessingJob" WHERE id = 'first' AND "leaseExpiresAt" > now()
   `), "fixture-lease");
 });
+
+test("qualification migration preserves historical counters and backfills qualifying histories", { skip: skipped }, t => {
+  const url = createDatabase(t);
+  deploy(t, url, "20261216092000_add_processing_lifecycle");
+  sql(url, `
+    INSERT INTO "User" (id, email, username, "passwordHash", "updatedAt") VALUES
+      ('owner', 'owner@example.invalid', 'owner', 'fixture', now()),
+      ('viewer', 'viewer@example.invalid', 'viewer', 'fixture', now()),
+      ('short', 'short@example.invalid', 'short', 'fixture', now());
+    INSERT INTO "Video" (id, title, status, duration, views, "userId", "updatedAt")
+      VALUES ('video', 'Historical', 'READY', 100, 5, 'owner', now());
+    INSERT INTO "WatchHistory" (id, "userId", "videoId", "watchDuration", completed) VALUES
+      ('qualified', 'viewer', 'video', 25, false), ('not-qualified', 'short', 'video', 5, false);
+  `);
+  deploy(t, url);
+  verifyHistory(url);
+  assert.equal(sql(url, 'SELECT "userId" FROM "QualifiedView"'), "viewer");
+  assert.equal(sql(url, 'SELECT views FROM "Video"'), "5");
+  sql(url, 'DELETE FROM "WatchHistory"');
+  assert.equal(sql(url, 'SELECT count(*) FROM "QualifiedView"'), "1");
+  sql(url, 'DELETE FROM "Video"');
+  assert.equal(sql(url, 'SELECT count(*) FROM "QualifiedView"'), "0");
+});

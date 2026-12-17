@@ -42,6 +42,7 @@ datasource db {
     subscribers   Subscription[] @relation("Channel")
     playlists     Playlist[]
     watchHistory  WatchHistory[]
+    qualifiedViews QualifiedView[]
     notifications Notification[]
 
     @@index([email])
@@ -92,6 +93,7 @@ model Video {
   tags            VideoTag[]
   playlistVideos  PlaylistVideo[]
   watchHistory    WatchHistory[]
+  qualifiedViews  QualifiedView[]
 
   processingStage     String?
   errorMessage        String?
@@ -383,6 +385,16 @@ model WatchHistory {
   @@index([userId])
   @@index([videoId])
   @@index([watchedAt])
+}
+
+model QualifiedView {
+  userId String
+  videoId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@id([userId, videoId])
+  @@index([videoId])
 }
 
 // NOTIFICATIONS

@@ -53,7 +53,7 @@ exports.getSingleVideoAnalytics = async (req, res) => {
       comments
     })
   } catch (err) {
-    console.error("Video analytics error:", err)
+    console.error("Video analytics error:");
     res.status(500).json({ success: false, message: "Failed to fetch video analytics" })
   }
 }

@@ -5,6 +5,7 @@
 
 
     const router = express.Router();
+    router.use(noStore);
 
     router.post("/subscribe/:channelId", authMiddleware, subscribeChannel);
     router.delete("/subscribe/:channelId", authMiddleware, unsubscribeChannel);

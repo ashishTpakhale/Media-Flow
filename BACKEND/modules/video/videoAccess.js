@@ -23,6 +23,16 @@ function accessibleVideos(userId, ownerPreview = false) {
   };
 }
 
+// Serialize access-sensitive writes with visibility changes and deletion.
+async function withAccessibleVideo(db, videoId, userId, action) {
+  return db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "Video" WHERE id = ${videoId} FOR UPDATE`;
+    const video = await tx.video.findFirst({ where: { id: videoId, ...accessibleVideos(userId) } });
+    if (!video) return null;
+    return action(tx, video);
+  });
+}
+
 function noStore(req, res, next) {
   res.set("Cache-Control", "private, no-store");
   next();
@@ -44,4 +54,4 @@ function requireVideoAccess(parameter = "id") {
   };
 }
 
-module.exports = { accessibleVideos, discoverableVideos, noStore, requireVideoAccess };
+module.exports = { accessibleVideos, discoverableVideos, withAccessibleVideo, noStore, requireVideoAccess };

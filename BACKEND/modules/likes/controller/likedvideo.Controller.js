@@ -1,5 +1,5 @@
 const { PrismaClient } = require("@prisma/client");
-const { discoverableVideos } = require("../../video/videoAccess");
+const { discoverableVideos, withAccessibleVideo } = require("../../video/videoAccess");
 const { videoFields, videoCard } = require("../../video/videoPresentation");
 const prisma = new PrismaClient();
 
@@ -8,7 +8,7 @@ const likeVideo = async (req, res) => {
     const userId = req.user.id;
     const { videoId } = req.params;
 
-    await prisma.like.upsert({
+    const result = await withAccessibleVideo(prisma, videoId, userId, tx => tx.like.upsert({
       where: {
         userId_videoId: {
           userId,
@@ -20,12 +20,13 @@ const likeVideo = async (req, res) => {
         userId,
         videoId,
       },
-    });
+    }));
+    if (!result) return res.status(404).json({ message: "Video not found" });
 
     return res.json({ message: "Video liked" });
 
   } catch (error) {
-    console.error("Like error:", error);
+    console.error("Like error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -35,17 +36,18 @@ const unlikeVideo = async (req, res) => {
     const userId = req.user.id;
     const { videoId } = req.params;
 
-    await prisma.like.deleteMany({
+    const result = await withAccessibleVideo(prisma, videoId, userId, tx => tx.like.deleteMany({
       where: {
         userId,
         videoId,
       },
-    });
+    }));
+    if (!result) return res.status(404).json({ message: "Video not found" });
 
     return res.json({ message: "Video unliked" });
 
   } catch (error) {
-    console.error("Unlike error:", error);
+    console.error("Unlike error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -72,7 +74,7 @@ const likedvideos = async (req, res) => {
 
 
   } catch (error) {
-    console.error("Liked videos error:", error);
+    console.error("Liked videos error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -110,7 +112,7 @@ const getVideoLikes = async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Get likes error:", error);
+    console.error("Get likes error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
