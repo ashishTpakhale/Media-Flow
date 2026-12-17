@@ -11,3 +11,5 @@ const EngagementStat = ({ label, value, icon }) => {
     </div>
   )
 }
+
+export default EngagementStat;

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import axios from "axios"
 
 export const useViewTracking = (id, token, API_BASE) => {
@@ -6,7 +6,6 @@ export const useViewTracking = (id, token, API_BASE) => {
   const totalWatchedRef = useRef(0)      // accumulated seconds actually watched
   const sentViewRef = useRef(false)
   const viewIntervalRef = useRef(null)
-  const periodicRef = useRef(null)
   const lastSentRef = useRef(0)
 
   // Call this when video PLAYS
@@ -15,21 +14,21 @@ export const useViewTracking = (id, token, API_BASE) => {
   }
 
   // Call this when video PAUSES — accumulate time
-  const onVideoPause = () => {
+  const onVideoPause = useCallback(() => {
     if (watchStartRef.current) {
       totalWatchedRef.current += Math.floor((Date.now() - watchStartRef.current) / 1000)
       watchStartRef.current = null
     }
-  }
+  }, [])
 
-  const getWatchDuration = () => {
+  const getWatchDuration = useCallback(() => {
     const current = watchStartRef.current
       ? Math.floor((Date.now() - watchStartRef.current) / 1000)
       : 0
     return totalWatchedRef.current + current
-  }
+  }, [])
 
-  const sendWatchTimeUpdate = async (duration, force = false) => {
+  const sendWatchTimeUpdate = useCallback(async (duration, force = false) => {
     if (!token || !id || duration === 0) return
     if (!force && duration === lastSentRef.current) return
     if (duration - lastSentRef.current < 5 && !force) return // min 5s difference
@@ -41,10 +40,12 @@ export const useViewTracking = (id, token, API_BASE) => {
         { watchDuration: duration },
         { headers: { Authorization: `Bearer ${token}` } }
       )
-    } catch (err) {
-      console.error("Failed to update watch time:", err.message)
+    } catch {
+      console.error("Failed to update watch time:")
     }
-  }
+  }, [id, token, API_BASE])
+
+  const clearViewTimer = useCallback(() => { clearTimeout(viewIntervalRef.current) }, [])
 
   // Only called once after 20s of actual playback
   const sendView = async (duration) => {
@@ -57,8 +58,8 @@ export const useViewTracking = (id, token, API_BASE) => {
         { headers: { Authorization: `Bearer ${token}` } }
       )
       lastSentRef.current = duration
-    } catch (err) {
-      console.error("Failed to record view:", err.message)
+    } catch {
+      console.error("Failed to record view:")
       sentViewRef.current = false
     }
   }
@@ -84,16 +85,16 @@ export const useViewTracking = (id, token, API_BASE) => {
       onVideoPause()
       const duration = getWatchDuration()
       if (duration > 0 && token && id) {
-        const blob = new Blob(
-          [JSON.stringify({ watchDuration: duration })],
-          { type: "application/json" }
-        )
-        navigator.sendBeacon(`${API_BASE}/videos/${id}/view`, blob)
+        void fetch(API_BASE + "/videos/" + id + "/view", {
+          method: "POST", keepalive: true,
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ watchDuration: duration }),
+        }).catch(() => {})
       }
     }
 
     // Periodic update every 30s — only if video is actually playing
-    periodicRef.current = setInterval(() => {
+    const periodic = setInterval(() => {
       if (watchStartRef.current && !document.hidden) {
         const duration = getWatchDuration()
         if (duration > 0) sendWatchTimeUpdate(duration)
@@ -109,12 +110,12 @@ export const useViewTracking = (id, token, API_BASE) => {
       const finalDuration = getWatchDuration()
       if (finalDuration > 0) sendWatchTimeUpdate(finalDuration, true)
 
-      clearTimeout(viewIntervalRef.current)
-      clearInterval(periodicRef.current)
+      clearViewTimer()
+      clearInterval(periodic)
       document.removeEventListener("visibilitychange", handleVisibilityChange)
       window.removeEventListener("beforeunload", handleBeforeUnload)
     }
-  }, [id, token])
+  }, [id, token, API_BASE, onVideoPause, getWatchDuration, sendWatchTimeUpdate, clearViewTimer])
 
   return {
     watchStartRef,

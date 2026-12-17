@@ -8,3 +8,5 @@ const WatchStat = ({ label, value }) => {
     </div>
   )
 }
+
+export default WatchStat;

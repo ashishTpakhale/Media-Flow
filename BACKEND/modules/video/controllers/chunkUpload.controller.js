@@ -1,9 +1,8 @@
-const { PrismaClient } = require("@prisma/client");
 const { PutObjectCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const { s3 } = require("../../../config/s3");
 
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 
 /**
  * Initiates a multi-chunk upload session
@@ -21,18 +20,24 @@ const initChunkSession = async (req, res) => {
       return res.status(404).json({ message: "Video not found or forbidden" });
     }
 
+    const partSize = Number(chunkSize) || 5 * 1024 * 1024;
+    // Individual UploadChunk rows still use a signed 32-bit byte count.
+    if (!Number.isInteger(partSize) || partSize < 1 || partSize > 2147483647) {
+      return res.status(400).json({ message: "Invalid multipart chunk size" });
+    }
+
     const session = await prisma.uploadSession.upsert({
       where: { videoId },
       update: {
         totalChunks: Number(totalChunks) || 1,
-        chunkSize: Number(chunkSize) || 5 * 1024 * 1024,
+        chunkSize: partSize,
         totalSize: BigInt(totalSize || 0),
         status: "IN_PROGRESS",
       },
       create: {
         videoId,
         totalChunks: Number(totalChunks) || 1,
-        chunkSize: Number(chunkSize) || 5 * 1024 * 1024,
+        chunkSize: partSize,
         totalSize: BigInt(totalSize || 0),
         status: "IN_PROGRESS",
       },
@@ -43,10 +48,10 @@ const initChunkSession = async (req, res) => {
       sessionId: session.id,
       videoId,
       totalChunks: session.totalChunks,
-      chunkSize: session.chunkSize,
+      chunkSize: Number(session.chunkSize),
     });
   } catch (err) {
-    console.error("initChunkSession error:", err);
+    console.error("initChunkSession error:");
     res.status(500).json({ message: "Failed to initialize chunk session" });
   }
 };
@@ -86,7 +91,7 @@ const getChunkUploadUrl = async (req, res) => {
       chunkIndex,
     });
   } catch (err) {
-    console.error("getChunkUploadUrl error:", err);
+    console.error("getChunkUploadUrl error:");
     res.status(500).json({ message: "Failed to generate chunk URL" });
   }
 };
@@ -157,7 +162,7 @@ const recordChunkUploaded = async (req, res) => {
       totalChunks: session.totalChunks,
     });
   } catch (err) {
-    console.error("recordChunkUploaded error:", err);
+    console.error("recordChunkUploaded error:");
     res.status(500).json({ message: "Failed to record chunk" });
   }
 };

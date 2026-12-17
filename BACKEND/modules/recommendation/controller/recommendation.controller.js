@@ -1,12 +1,6 @@
 const { getRelatedVideos } = require("../services/recommendation.service");
 
-function serializeVideo(video) {
-  return {
-    ...video,
-    views: Number(video.views),
-    fileSize: video.fileSize ? Number(video.fileSize) : null,
-  };
-}
+const { discoverableCards } = require("../../video/discoverableCards");
 
 const getRelated = async (req, res) => {
   try {
@@ -16,10 +10,10 @@ const getRelated = async (req, res) => {
     const videos = await getRelatedVideos({ videoId, userId });
 
     res.json({
-      videos: videos.map(serializeVideo),
+      videos: await discoverableCards(videos),
     });
   } catch (err) {
-    console.error("Related videos error:", err);
+    console.error("Related videos error:");
     res.status(500).json({ message: "Failed to load recommendations" });
   }
 };

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
@@ -8,26 +8,37 @@ const Home = () => {
   const [videos, setVideos] = useState([])
   const [loading, setLoading] = useState(true)
   const navigate = useNavigate()
+  const [nextCursor, setNextCursor] = useState(null)
+  const [error, setError] = useState(null)
+  const inFlight = useRef(false)
+
+  const fetchPage = useCallback(async (cursor = null, signal) => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setLoading(true)
+    setError(null)
+    try {
+      const token = localStorage.getItem("token")
+      const url = API_BASE_URL + "/feed/home" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : "")
+      const res = await fetch(url, { signal, headers: token ? { Authorization: "Bearer " + token } : {} })
+      if (!res.ok) throw new Error("Feed unavailable")
+      const data = await res.json()
+      if (signal?.aborted) return
+      setVideos(prev => cursor ? [...prev, ...data.videos.filter(video => !prev.some(item => item.id === video.id))] : data.videos)
+      setNextCursor(data.nextCursor)
+    } catch {
+      if (!signal?.aborted) setError("Could not load videos. Try again.")
+    } finally {
+      inFlight.current = false
+      if (!signal?.aborted) setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    const fetchHomeFeed = async () => {
-      try {
-        const token = localStorage.getItem("token")
-        const res = await fetch(`${API_BASE_URL}/feed/home`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        })
-        const data = await res.json()
-        setVideos(data?.videos || [])
-      } catch (err) {
-        console.error("Failed to load home feed", err)
-      } finally {
-        setLoading(false)
-      }
-    }
-    fetchHomeFeed()
-  }, [])
+    const controller = new AbortController()
+    void fetchPage(null, controller.signal)
+    return () => controller.abort()
+  }, [fetchPage])
 
   const handleVideoClick = (videoId) => {
     navigate(`/videos/${videoId}`)
@@ -51,7 +62,7 @@ const Home = () => {
   return (
     <div className="min-h-screen bg-white dark:bg-zinc-950 text-black dark:text-white">
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
-        {loading
+        {loading && !videos.length
           ? Array.from({ length: 12 }).map((_, i) => (
               <div key={i} className="space-y-3">
                 <Skeleton className="h-48 w-full rounded-xl bg-gray-200 dark:bg-zinc-800" />
@@ -107,6 +118,9 @@ const Home = () => {
               </div>
             ))}
       </div>
+      {error && <p role="alert" className="text-center mt-6">{error}</p>}
+      {(nextCursor || error) && <button disabled={loading} onClick={() => fetchPage(nextCursor)}
+        className="block mx-auto mt-8 px-6 py-3 rounded-lg border disabled:opacity-50">{loading ? "Loading..." : "Load more"}</button>}
     </div>
   )
 }

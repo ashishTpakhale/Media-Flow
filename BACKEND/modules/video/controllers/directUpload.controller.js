@@ -1,88 +1,74 @@
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
-const { pipeline } = require("stream/promises");
-const { PrismaClient } = require("@prisma/client");
+const { createReadStream } = require("node:fs");
 const { PutObjectCommand } = require("@aws-sdk/client-s3");
+const prisma = require("../../../lib/prisma");
 const { s3 } = require("../../../config/s3");
+const {
+  UploadError, uploadPlan, mimeHeader, withUploadFile, spoolUpload, verifyVideoFile,
+  TRANSFER_TIMEOUT_MS, UPLOAD_SESSION_MS,
+} = require("../uploadPolicy");
 
-const prisma = new PrismaClient();
-
-/**
- * Resilient direct-to-S3 streaming proxy via backend.
- * Streams the incoming request body to a temporary disk buffer and forwards to S3.
- * Serves as an automatic fallback when browser direct S3 PUT faces CORS or network blocks.
- */
-const directUploadFile = async (req, res) => {
+async function directUploadFile(req, res) {
   const { videoId } = req.params;
   const userId = req.user.id;
-  const tempFilePath = path.join(os.tmpdir(), `stream_${videoId}_${Date.now()}.tmp`);
+  const controller = new AbortController();
+  const onClose = () => { if (!res.writableFinished) controller.abort(); };
+  res.once("close", onClose);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)]);
 
   try {
-    req.pause();
-    const video = await prisma.video.findUnique({
-      where: { id: videoId },
+    const video = await prisma.video.findFirst({
+      where: { id: videoId, userId }, include: { uploadSession: true },
     });
-
-    if (!video || video.userId !== userId) {
-      req.resume();
-      return res.status(404).json({ message: "Video not found or unauthorized" });
+    if (!video) throw new UploadError(404, "Video not found");
+    const plan = uploadPlan(video);
+    const length = req.headers["content-length"];
+    if (length !== undefined && Number(length) > plan.bytes) throw new UploadError(413, "Upload exceeds its declared size");
+    if (length !== undefined && (!/^\d+$/.test(length) || Number(length) !== plan.bytes)) {
+      throw new UploadError(422, "Upload length does not match the session");
+    }
+    if (mimeHeader(req.headers["content-type"]) !== plan.mime) {
+      throw new UploadError(415, "Upload type does not match the session");
     }
 
-    const MAX_DIRECT_SIZE = 5 * 1024 * 1024 * 1024; // 5GB limit
-    const reportedLength = parseInt(req.headers["content-length"] || "0", 10);
-    if (reportedLength > MAX_DIRECT_SIZE) {
-      return res.status(400).json({ message: "File exceeds 5GB maximum upload size" });
-    }
+    await withUploadFile(async (file) => {
+      // Keep the HTTP connection available for an error response when validation stops the read early.
+      const checksum = await spoolUpload(req.iterator({ destroyOnReturn: false }), file, plan.bytes, signal);
+      await verifyVideoFile(file, plan.type);
+      const active = await prisma.video.findFirst({
+        where: { id: videoId, userId, status: "UPLOADING",
+          uploadSession: { is: {
+            id: video.uploadSession.id, status: "IN_PROGRESS",
+            createdAt: { gt: new Date(Date.now() - UPLOAD_SESSION_MS) },
+          } } },
+        select: { id: true },
+      });
+      if (!active) throw new UploadError(409, "This upload session is closed");
 
-    const contentType = video.mimeType || req.headers["content-type"] || "video/mp4";
-    console.log(`[DIRECT_UPLOAD] Streaming video ${videoId} to temp file: ${tempFilePath}`);
-
-    // Stream incoming HTTP request bytes to temporary file on disk
-    const fileWriteStream = fs.createWriteStream(tempFilePath);
-    await pipeline(req, fileWriteStream);
-
-    const stats = fs.statSync(tempFilePath);
-    if (stats.size > MAX_DIRECT_SIZE) {
-      return res.status(400).json({ message: "Uploaded file exceeds 5GB maximum limit" });
-    }
-    console.log(`[DIRECT_UPLOAD] Temp file written (${stats.size} bytes). Forwarding to S3...`);
-
-    const fileReadStream = fs.createReadStream(tempFilePath);
-
-    const command = new PutObjectCommand({
-      Bucket: process.env.S3_RAW_BUCKET,
-      Key: video.originalFileUrl,
-      ContentType: contentType,
-      ContentLength: stats.size,
-      Body: fileReadStream,
-    });
-
-    await s3.send(command);
-
-    console.log(`[DIRECT_UPLOAD] Video ${videoId} successfully forwarded to S3!`);
-
-    res.json({
-      success: true,
-      message: "File uploaded successfully via streaming channel",
-      videoId,
-    });
-  } catch (err) {
-    console.error("[DIRECT_UPLOAD] Stream upload error:", err);
-    res.status(500).json({
-      message: err.message || "Direct upload streaming failed",
-      error: err.name || "UPLOAD_STREAM_ERROR",
-    });
-  } finally {
-    if (fs.existsSync(tempFilePath)) {
+      // Legacy sessions used the old upload location. Completion still seals that object to a different key.
+      const body = createReadStream(file);
       try {
-        fs.unlinkSync(tempFilePath);
-      } catch (cleanErr) {
-        console.warn("[DIRECT_UPLOAD] Failed to remove temp file:", cleanErr.message);
+        await s3.send(new PutObjectCommand({
+          Bucket: process.env.S3_RAW_BUCKET, Key: plan.staging, Body: body,
+          ContentLength: plan.bytes, ContentType: plan.mime, ChecksumSHA256: checksum,
+        }), { abortSignal: signal });
+      } finally {
+        body.destroy();
       }
-    }
+    });
+
+    return res.json({ success: true, videoId });
+  } catch (error) {
+    if (res.destroyed || res.headersSent) return;
+    if (!req.readableEnded) res.set("Connection", "close");
+    if (error instanceof UploadError) return res.status(error.status).json({ message: error.message });
+    console.warn("Fallback video upload failed");
+    const message = process.env.NODE_ENV === "development"
+      ? "Upload failed. Check that local object storage is running and try again."
+      : "Upload is temporarily unavailable. Try again.";
+    return res.status(503).json({ message, code: "UPLOAD_UNAVAILABLE" });
+  } finally {
+    res.off("close", onClose);
   }
-};
+}
 
 module.exports = { directUploadFile };
-

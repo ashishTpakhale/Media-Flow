@@ -1,129 +1,89 @@
-const { PrismaClient } = require("@prisma/client");
-const { S3Client, HeadObjectCommand } = require("@aws-sdk/client-s3");
-const { videoQueue } = require("../../../queues/videoQueue");
+const prisma = require("../../../lib/prisma");
+const { enqueueCleanup } = require("../../../queues/mediaCleanup");
+const { createProcessingJob } = require("../../../queues/processingJobs");
 const { emitVideoUpdate } = require("../../../websocket");
-const { s3 } = require("../../../config/s3");
+const { UploadError, uploadPlan, TRANSFER_TIMEOUT_MS, UPLOAD_SESSION_MS } = require("../uploadPolicy");
+const { sealUpload } = require("../uploadStorage");
 
-const prisma = new PrismaClient();
+const VERIFIED = "UPLOAD_VERIFIED";
 
+function loadUpload(id, userId) {
+  return prisma.video.findFirst({ where: { id, userId }, include: { uploadSession: true } });
+}
 
-const completeUpload = async (req, res) => {
-  try {
-    const { videoId } = req.body;
-    const userId = req.user.id;
-
-    const video = await prisma.video.findUnique({
-      where: { id: videoId },
-      select: {
-        id: true,
-        userId: true,
-        status: true,
-        originalFileUrl: true,
-      },
-    });
-
-    if (!video) {
-      return res.status(404).json({ message: "Video not found" });
-    }
-
-    if (video.userId !== userId) {
-      return res.status(403).json({ message: "Unauthorized" });
-    }
-
-    if (video.status !== "UPLOADING") {
-      return res.json({
-        message: "Video already processed or processing",
-        status: video.status,
-      });
-    }
-
-    // VERIFY FILE EXISTS IN S3 (NO SIZE CHECK)
-    try {
-      const headResult = await s3.send(
-        new HeadObjectCommand({
-          Bucket: process.env.S3_RAW_BUCKET,
-          Key: video.originalFileUrl,
-        })
-      );
-
-      if (!headResult || !headResult.ContentLength || headResult.ContentLength <= 0) {
-        throw new Error("Invalid uploaded file");
-      }
-
-    } catch (err) {
-      console.error("S3 verification failed:", err);
-
-      await prisma.video.update({
-        where: { id: videoId },
-        data: { status: "UPLOAD_FAILED" },
-      });
-
-      emitVideoUpdate(userId, videoId, {
-        status: "UPLOAD_FAILED",
-        error: "File not found or invalid in storage",
-      });
-
-      return res.status(400).json({
-        message: "Upload failed or file missing",
-        status: "UPLOAD_FAILED",
-      });
-    }
-
-    // UPDATE STATUS
-    const updatedVideo = await prisma.video.update({
-      where: { id: videoId },
-      data: {
-        status: "PROCESSING",
-        uploadProgress: 100,
-      },
-    });
-
-    // Mark upload session completed
-    await prisma.uploadSession.updateMany({
-      where: { videoId },
-      data: {
-        uploadedChunks: 1,
-        status: "COMPLETED",
-        completedAt: new Date(),
-      },
-    }).catch((sessionErr) => console.warn("UploadSession update skipped:", sessionErr.message));
-
-    console.log(` Video ${videoId} updated to PROCESSING`);
-    console.log(` S3 Key: ${video.originalFileUrl}`);
-    // ADD TO QUEUE
-    await videoQueue.add(
-      "process-video",
-      {
-        videoId,
-        userId,
-        s3Key: video.originalFileUrl,
-      },
-      {
-        jobId: videoId,
-        attempts: 3,
-        backoff: {
-          type: "exponential",
-          delay: 5000,
-        },
-      }
-    );
-console.log(` Job ${videoId} added to queue`);
-    //WEBSOCKET UPDATE
-    emitVideoUpdate(userId, videoId, {
-      status: "PROCESSING",
-      uploadProgress: 100,
-    });
-
-    return res.json({
-      message: "Video processing started",
-      videoId,
-      status: "PROCESSING",
-    });
-
-  } catch (err) {
-    console.error("Complete upload error:", err);
-    return res.status(500).json({ message: "Processing failed" });
+async function acknowledgeUpload(res, video) {
+  if (!video) throw new UploadError(404, "Video not found");
+  if (!["PROCESSING", "PROCESSING_FAILED", "READY"].includes(video.status)) {
+    throw new UploadError(409, "This upload session is no longer eligible for completion");
   }
-};
+  return res.json({ videoId: video.id, status: video.status });
+}
+
+async function completeUpload(req, res) {
+  const videoId = req.body?.videoId;
+  const userId = req.user.id;
+  if (typeof videoId !== "string" || !videoId || videoId.length > 128) {
+    return res.status(400).json({ message: "A valid video ID is required" });
+  }
+  const controller = new AbortController();
+  const onClose = () => { if (!res.writableFinished) controller.abort(); };
+  res.once("close", onClose);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)]);
+
+  try {
+    const video = await loadUpload(videoId, userId);
+    if (!video) throw new UploadError(404, "Video not found");
+    if (video.status !== "UPLOADING") return await acknowledgeUpload(res, video);
+
+    const plan = uploadPlan(video);
+    let checksum;
+    try {
+      checksum = await sealUpload(plan, signal);
+    } catch (error) {
+      // Another completion may have committed and removed staging while this request was reading it.
+      const latest = await loadUpload(videoId, userId);
+      if (latest?.status !== "UPLOADING") return await acknowledgeUpload(res, latest);
+      throw error;
+    }
+    signal.throwIfAborted();
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const changed = await tx.video.updateMany({
+        where: { id: videoId, userId, status: "UPLOADING", originalFileUrl: video.originalFileUrl,
+          uploadSession: { is: {
+            id: video.uploadSession.id, status: "IN_PROGRESS", totalChunks: 1,
+            createdAt: { gt: new Date(Date.now() - UPLOAD_SESSION_MS) },
+          } } },
+        data: { status: "PROCESSING", processingStage: VERIFIED, uploadProgress: 100,
+          originalFileUrl: plan.canonical, processingGeneration: { increment: 1 } },
+      });
+      if (!changed.count) return null;
+      await tx.uploadSession.update({
+        where: { id: video.uploadSession.id, status: "IN_PROGRESS" },
+        data: { status: "COMPLETED", completedAt: new Date(), uploadedChunks: 1, uploadedBytes: BigInt(plan.bytes) },
+      });
+      const committed = { ...video, status: "PROCESSING", processingStage: VERIFIED,
+        originalFileUrl: plan.canonical, processingGeneration: video.processingGeneration + 1 };
+      await createProcessingJob(tx, committed, committed.processingGeneration, checksum);
+      await enqueueCleanup(tx, videoId, "staging", { kind: "staging", key: plan.staging });
+      return committed;
+    });
+
+    if (updated) {
+      // Report the committed upload transition. The worker publishes its own stages.
+      emitVideoUpdate(userId, videoId, { status: "PROCESSING", uploadProgress: 100 });
+      return await acknowledgeUpload(res, updated);
+    }
+    const latest = await loadUpload(videoId, userId);
+    return await acknowledgeUpload(res, latest);
+  } catch (error) {
+    if (res.destroyed || res.headersSent) return;
+    if (error instanceof UploadError) return res.status(error.status).json({ message: error.message });
+    console.warn("Upload completion could not finish");
+    return res.status(503).json({ message: "Could not complete the upload. Try completion again." });
+  } finally {
+    res.off("close", onClose);
+  }
+}
 
 module.exports = { completeUpload };

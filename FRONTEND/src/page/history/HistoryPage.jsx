@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useNavigate, Link } from "react-router-dom"
 import axios from "axios"
 import { Trash2, Clock } from "lucide-react"
@@ -13,28 +13,34 @@ const HistoryPage = () => {
   const [history, setHistory] = useState([])
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(false)
-  const [hasMore, setHasMore] = useState(true)
+  const [anchors, setAnchors] = useState([null])
+  const [nextCursor, setNextCursor] = useState(null)
+  const cursor = anchors[page - 1]
   const limit = 10
 
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async (signal) => {
     try {
       setLoading(true)
-      const res = await axios.get(`${API_BASE_URL}/feed/history?page=${page}&limit=${limit}`, {
+      const res = await axios.get(`${API_BASE_URL}/feed/history?page=${page}&limit=${limit}${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`, {
+        signal,
         headers: { Authorization: `Bearer ${token}` },
       })
       const data = res.data.data || []
+      if (signal.aborted) return
       setHistory(data)
-      setHasMore(data.length === limit)
-    } catch (err) {
-      console.error("Fetch history error:", err)
+      setNextCursor(res.data.nextCursor ?? null)
+    } catch {
+      if (!signal.aborted) console.error("Fetch history error:")
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
-  }
+  }, [page, limit, token, cursor])
 
   useEffect(() => {
-    fetchHistory()
-  }, [page])
+    const controller = new AbortController()
+    void fetchHistory(controller.signal)
+    return () => controller.abort()
+  }, [fetchHistory])
 
   const deleteOne = async (videoId) => {
     try {
@@ -42,8 +48,8 @@ const HistoryPage = () => {
         headers: { Authorization: `Bearer ${token}` },
       })
       setHistory(prev => prev.filter(item => item.videoId !== videoId))
-    } catch (err) {
-      console.error("Delete error:", err)
+    } catch {
+      console.error("Delete error:")
     }
   }
 
@@ -53,8 +59,11 @@ const HistoryPage = () => {
         headers: { Authorization: `Bearer ${token}` },
       })
       setHistory([])
-    } catch (err) {
-      console.error("Clear history error:", err)
+      setAnchors([null])
+      setNextCursor(null)
+      setPage(1)
+    } catch {
+      console.error("Clear history error:")
     }
   }
 
@@ -184,12 +193,12 @@ const HistoryPage = () => {
       )}
 
       {/* Pagination */}
-      {!loading && history.length > 0 && (
+      {!loading && (history.length > 0 || page > 1 || nextCursor) && (
         <div className="flex justify-center items-center gap-4 mt-8">
           <Button
             variant="outline"
             disabled={page === 1}
-            onClick={() => setPage(p => p - 1)}
+            onClick={() => { setLoading(true); setPage(p => p - 1) }}
             className="dark:border-zinc-700"
           >
             Previous
@@ -197,8 +206,8 @@ const HistoryPage = () => {
           <span className="text-sm text-zinc-500">Page {page}</span>
           <Button
             variant="outline"
-            disabled={!hasMore}
-            onClick={() => setPage(p => p + 1)}
+            disabled={!nextCursor}
+            onClick={() => { setLoading(true); setAnchors(prev => [...prev.slice(0, page), nextCursor]); setPage(p => p + 1) }}
             className="dark:border-zinc-700"
           >
             Next

@@ -1,133 +1,138 @@
 # MediaFlow
 
-A Distributed video streaming platform with direct-to-storage uploads, asynchronous FFmpeg transcoding, adaptive HLS playback, real-time processing updates, and a hybrid search and recommendation layer.
+## Project overview
 
-## Overview
+MediaFlow is a video publishing application built with React and Node.js. Creators upload a video, follow its processing progress, preview the result privately and choose who can watch it. Viewers can search public videos and channels, browse feeds, subscribe, like videos and participate in threaded discussions.
 
-MediaFlow separates latency-sensitive request handling from expensive, failure-prone media work. The Express API stays lightweight (auth, metadata, orchestration) while uploads go straight to object storage and transcoding runs in independent BullMQ workers.
+The API and media worker run as separate processes. PostgreSQL records what should happen to each video, Redis coordinates background work, and S3-compatible storage holds the media. A worker can restart without requiring the creator to submit the upload again.
 
-> **Design principle:** keep user-facing requests fast; move CPU-heavy and failure-prone media processing into background workers.
+## Key features
 
-| Concern | Implementation | Benefit |
-|---|---|---|
-| Large file transfer | Presigned S3-compatible URLs (`modules/video/controllers/upload.js`) | Video bytes go browser → storage, not through Express |
-| Expensive transcoding | `queues/videoQueue.js`, `worker.js` | FFmpeg runs outside the API request lifecycle |
-| Persistent state | PostgreSQL + Prisma (`prisma/schema.prisma`) | Relational constraints for users, videos, upload sessions, engagement, processing state |
-| Job coordination | BullMQ + Redis | Jobs can wait, retry, and be consumed by separate worker processes |
-| Live progress | Socket.IO + Redis Pub/Sub (`websocket.js`, `redis/publisher.js`) | Clients get status updates without constant polling |
-| Search relevance | `modules/search/services/search.service.js` | Full-text, substring, prefix and trigram matching combined |
-| Feed personalization | `modules/recommendation/services/hybridRank.service.js` | Trending, personal and collaborative candidates in one ranked feed |
+- Direct-to-storage video uploads with an API fallback and input verification.
+- Background transcoding with adaptive HLS playback and real-time processing updates.
+- Private, unlisted and public videos with access-controlled playback.
+- Video management, thumbnails, cancellation, retries and durable asset cleanup.
+- Search, discovery feeds, watch history, subscriptions, likes and comments.
+
+## Technology stack
+
+| Layer | Technologies |
+| --- | --- |
+| Frontend | React, Vite, Tailwind CSS, React Router and hls.js |
+| API | Node.js, Express, JWT, bcrypt and Socket.IO |
+| Data | PostgreSQL, Prisma and Redis |
+| Media | BullMQ, FFmpeg, FFprobe and S3-compatible storage |
+| Operations | Docker Compose, Prometheus and Winston |
 
 ## Architecture
 
-![MediaFlow Architecture](./Media-Flow-Architecture.png)
-
-
-**Upload and processing flow**
-
-1. The client requests a presigned URL from the API and uploads the raw file directly to storage.
-2. The client calls complete-upload; the API verifies the object exists (HEAD), updates the video status, and enqueues a job.
-3. A worker downloads the source, extracts metadata with ffprobe, generates a thumbnail, transcodes HLS renditions, and uploads the outputs.
-4. The worker updates status in PostgreSQL and publishes progress over Redis Pub/Sub.
-5. The API-side subscriber forwards events to connected clients via Socket.IO.
-6. On success the video becomes `READY` and is playable through HLS.js.
-
-## Key Engineering Challenges
-
-### 1. Large uploads and storage boundaries
-*Files: `upload.js`, `directUpload.controller.js`, `chunkUpload.controller.js`, `completeUpload.js` (under `modules/video/controllers/`)*
-
-Uploads use presigned PUT URLs, with upload state tracked in PostgreSQL. File transfer, metadata persistence, and upload completion are separate operations, so success in one does not guarantee the others. The API therefore verifies the stored object before marking a video for processing.
-
-The primary frontend path (`FRONTEND/src/page/videoUpload/UploadPage.jsx`) uses a single presigned PUT with a backend-stream fallback. Chunk-upload endpoints exist in the backend but are not yet wired into the UI, so end-to-end resumable uploads are not currently provided.
-
-### 2. Asynchronous processing and retries
-*Files: `completeUpload.js`, `queues/videoQueue.js`, `worker.js`, `videoRetry.controller.js`*
-
-The hard part is keeping a database state machine consistent with a separate queue. A retry may repeat work that partially completed, so processing is designed around explicit status transitions, queue coordination, and idempotent recovery from partial output.
-
-### 3. Real-time updates across processes
-*Files: `websocket.js`, `redis/publisher.js`, `worker.js`*
-
-The API server owns Socket.IO connections; workers publish progress through Redis Pub/Sub, so no memory is shared between processes. Neither a WebSocket connection nor a Pub/Sub message is durable: clients disconnect and messages can be missed. **PostgreSQL is the source of truth for processing state**, and clients can always recover by reading it.
-
-### 4. Search and feed relevance
-*Files: `search.service.js`, `hybridRank.service.js`, `trending.service.js`, `collaborative.service.js`*
-
-Search blends full-text, substring, prefix, and trigram similarity on indexed PostgreSQL data. The feed merges trending, personal, and collaborative candidates into a hybrid score, with Redis caching computed results. The trade-offs are retrieval quality vs. query cost, and cache freshness vs. ranking complexity. This is a practical heuristic baseline, not a machine-learning recommender.
-
-## Features
-
-- **Upload:** presigned S3 URLs, direct browser upload, upload session tracking
-- **Processing:** asynchronous FFmpeg transcoding, HLS renditions, thumbnails, live status events
-- **Playback:** adaptive HLS streaming, metadata tracking, public/private media handling
-- **Discovery:** full-text, fuzzy, prefix and trigram search; trending, personal and collaborative feed with hybrid ranking
-
-## Tech Stack
-
-| Layer | Technologies |
-|---|---|
-| Backend | Node.js, Express, Prisma, PostgreSQL, Redis, BullMQ, FFmpeg/ffprobe, S3-compatible storage, Socket.IO |
-| Frontend | React, Vite, HLS.js, Socket.IO client, Zustand, Tailwind CSS |
-
-## Repository Structure
-
-```text
-Media-Flow/
-├── BACKEND/
-│   ├── config/
-│   ├── modules/          # analytics, auth, feed, recommendation, search,
-│   │                     # subscription, thumbnail, video
-│   ├── prisma/
-│   ├── queues/
-│   ├── redis/
-│   ├── services/
-│   ├── server.js         # API entry point
-│   ├── worker.js         # transcoding worker entry point
-│   └── logger.js
-├── FRONTEND/
-│   ├── src/
-│   └── public/
-├── docs/architecture/
-└── README.md
+```mermaid
+flowchart LR
+    UI[React client] -->|REST and authorized HLS| API[Express API]
+    UI -->|Presigned PUT| Raw[(Private upload storage)]
+    API -->|Fallback upload and verification| Raw
+    API <-->|Users, videos, jobs and cleanup| DB[(PostgreSQL)]
+    API -->|Reconcile and enqueue| Queue[BullMQ on Redis]
+    Queue --> Worker[Node.js worker]
+    Raw -->|Sealed input| Worker
+    Worker <-->|Lease and publication| DB
+    Worker --> Tools[FFprobe and FFmpeg]
+    Tools -->|Playlists, segments and thumbnails| Media[(Private media storage)]
+    Media --> API
+    Worker -->|Redis Pub/Sub| API
+    API -->|Socket.IO| UI
 ```
 
-## Getting Started
+## Video upload, processing and playback
 
-**Prerequisites:** Node.js, PostgreSQL (with trigram support enabled), Redis, FFmpeg on `PATH`, and an S3-compatible bucket.
+1. The API creates a private video and an owner-bound upload session. The browser can send a single file directly to storage using a short-lived signed URL or stream it through the fallback API. The maximum input size is 5 GiB. Supported containers include MP4, MOV, WebM, MKV and AVI. Media must also pass decoding and resource checks.
+2. Completion verifies the uploaded object and seals a separate processing input. One PostgreSQL transaction records the state transition and processing instruction. The dispatcher can recover missing Redis jobs from this record.
+3. A worker claims a renewable lease, downloads the input and checks its size and available checksum. FFmpeg generates 360p and 720p H.264 renditions with AAC when audio is present. Each attempt uses a separate output prefix.
+4. The worker validates playlists and assets, then conditionally publishes the playback reference under the current lease. A retry or cancellation invalidates obsolete attempts. Processing preserves the creator's visibility choice.
+5. The browser uses Socket.IO notifications and refreshes authoritative status from the API. Playback requests for playlists, segments and protected thumbnails pass through access checks. Storage cleanup runs asynchronously after cancellation, replacement or deletion.
 
-```bash
+| Visibility | Playback | Discovery |
+| --- | --- | --- |
+| Private | Owner only | Excluded |
+| Unlisted | Anyone with the direct link | Excluded |
+| Public | Everyone | Eligible once ready and published |
+
+Access is checked again on subsequent media requests. Active storage reads have a 15-second deadline. Previously downloaded or buffered bytes can still play. Public profile images use a separate bucket.
+
+## Project structure
+
+| Path | Responsibility |
+| --- | --- |
+| [FRONTEND/src](FRONTEND/src) | Browser interface and video player |
+| [BACKEND/modules](BACKEND/modules) | API routes and application logic |
+| [BACKEND/queues](BACKEND/queues) | Processing, recovery and cleanup |
+| [BACKEND/prisma](BACKEND/prisma) | Database schema and migrations |
+| [BACKEND/test](BACKEND/test) | Automated backend verification |
+
+## Prerequisites and installation
+
+Install Node.js 24 with npm, Docker with Compose, and FFmpeg with ffprobe, libx264 and AAC support. Run the commands below from a local checkout. The backend setup uses PowerShell.
+
+```powershell
 git clone https://github.com/ashishTpakhale/Media-Flow.git
-cd Media-Flow
-
-# Backend
-cd BACKEND
-npm install
-cp .env.example .env        # configure DB, Redis, storage, JWT
-npx prisma migrate deploy
-npm run dev                 # API server
-node worker.js              # transcoding worker (separate process)
-
-# Frontend
-cd ../FRONTEND
-npm install
-npm run dev
+Set-Location Media-Flow/BACKEND
+npm ci
+Copy-Item .env.example .env
 ```
 
-The API and worker run as separate processes and can be scaled independently.
+### Environment configuration
 
-## Known Limitations
+Edit **BACKEND/.env** before starting services. Use new local credentials and keep the file private.
 
-- Resumable chunked upload exists server-side but is not used by the current UI.
-- Recommendations are heuristic and signal-based, not ML-driven.
-- Redis Pub/Sub delivery is best-effort; clients should re-sync status from the database after reconnecting.
+- Set POSTGRES_PASSWORD and replace the password in DATABASE_URL with its URL-encoded value. Match the configured database, user and port.
+- Set REDIS_PASSWORD, S3_ACCESS_KEY and S3_SECRET_KEY. Use a distinct random JWT_SECRET of at least 32 bytes. Generate a secret with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+- Use CLIENT_URL=http://localhost:5173 and BACKEND_URL=http://localhost:8000. Keep S3_ENDPOINT reachable from the browser and both backend processes. Keep all three bucket names distinct.
+- Set FFMPEG_PATH and FFPROBE_PATH to the corresponding executables if they are outside PATH. Start with one worker and the default resource limits.
 
-## Roadmap
+## Running locally
 
-- Wire chunk upload into the frontend for resumable uploads
-- Stronger idempotency and cleanup of partial transcoding output on retry
-- Durable event delivery (e.g., status replay on reconnect)
-- Evaluate learned ranking on top of the current hybrid signals
+Start the local services, initialize bucket permissions and apply the migrations from **BACKEND**.
+
+```powershell
+docker compose up -d --wait postgres redis minio
+docker compose run --rm minio-setup
+npx prisma generate
+npx prisma migrate deploy
+npm start
+```
+
+In a second terminal, run `npm run start:worker` from **BACKEND**. In a third terminal, run the following from **FRONTEND**.
+
+```powershell
+npm ci
+Copy-Item .env.example .env
+npm run dev -- --host localhost --port 5173 --strictPort
+```
+
+Set VITE_BASE_URL to the API origin without an /api suffix. Open [MediaFlow](http://localhost:5173), create an account and upload a short video. Wait for [API readiness](http://localhost:8000/ready) and [worker readiness](http://localhost:3001/ready) before sending traffic. A successful /live response only confirms the process is running. Stop the application processes before running `docker compose down` from BACKEND to preserve local volumes.
+
+## Testing
+
+| Directory | Command | Coverage |
+| --- | --- | --- |
+| BACKEND | `npm test` | Unit checks with outbound sockets disabled |
+| BACKEND | `node --test --test-concurrency=1 test/integration/*.test.js` | Configured database, storage, API, worker and browser scenarios |
+| FRONTEND | `npm test` | Session handling and processing status |
+| FRONTEND | `npm run lint` | ESLint |
+| FRONTEND | `npm run build` | Optimized Vite build |
+
+Use dedicated disposable loopback services for integration tests. The suite creates and drops databases, manipulates queue state and exercises deletion. Apply migrations to the fixture database first. Install PostgreSQL client tools including psql and grant the fixture role permission to create databases.
+
+- Supply MEDIAFLOW_TEST_POSTGRES_URL, MEDIAFLOW_TEST_REDIS_URL and MEDIAFLOW_TEST_S3_ENDPOINT with explicit loopback addresses and ports. Set MEDIAFLOW_TEST_S3_ACCESS_KEY and MEDIAFLOW_TEST_S3_SECRET_KEY, plus the three S3 bucket variables used by the application.
+- Provide absolute paths in MEDIAFLOW_TEST_FFMPEG_PATH, MEDIAFLOW_TEST_FFPROBE_PATH and MEDIAFLOW_TEST_VIDEO_FILE for a small valid MP4.
+- For browser checks, set MEDIAFLOW_TEST_BROWSER_ORIGIN to http://127.0.0.1:5173 and allow that origin in the fixture storage CORS settings. Keep the port free. Point MEDIAFLOW_TEST_PLAYWRIGHT_MODULE at a local Playwright Core installation and MEDIAFLOW_TEST_CHROME_PATH at a compatible Chromium executable.
+- Inspect the test runner's skip count. Infrastructure-dependent checks can skip when their configuration is absent.
+
+## Deployment prerequisites and documentation
+
+Before deployment, configure HTTPS, trusted proxies, WebSocket forwarding, strong secrets, authenticated Redis with persistence, private media buckets and storage CORS. Size worker CPU, memory and temporary disk for the configured concurrency. Native Safari playback, production storage settings and host-level shutdown require environment-specific qualification. Self-service password recovery is currently unavailable.
+
+See [Backend operations](BACKEND/Operations.md) for migration, recovery, retention and rollback procedures.
 
 ## Author
 

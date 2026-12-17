@@ -1,3 +1,4 @@
+import { createElement } from "react"
 import { Button } from "@/components/ui/button"
 import { useNavigate, useLocation } from "react-router-dom"
 import {
@@ -17,7 +18,7 @@ const LIBRARY_ITEMS = [
   { label: "Liked videos", to: "/liked-videos", icon: MdThumbUp },
 ]
 
-const SidebarItem = ({ label, open, to, icon: Icon }) => {
+const SidebarItem = ({ label, open, to, icon }) => {
   const navigate = useNavigate()
   const location = useLocation()
   const isActive = location.pathname === to
@@ -38,7 +39,7 @@ const SidebarItem = ({ label, open, to, icon: Icon }) => {
         ${isActive ? "bg-gray-100 dark:bg-zinc-900 font-semibold" : ""}
       `}
     >
-      <Icon className={`flex-shrink-0 ${open ? "text-xl" : "text-2xl"}`} />
+      {createElement(icon, { className: `flex-shrink-0 ${open ? "text-xl" : "text-2xl"}` })}
       {open
         ? <span className="text-sm">{label}</span>
         : <span className="text-[10px] font-medium leading-tight">{label.split(" ")[0]}</span>

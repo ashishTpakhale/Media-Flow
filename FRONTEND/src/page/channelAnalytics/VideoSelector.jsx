@@ -1,3 +1,4 @@
+import VideoThumbnail from "../../components/VideoThumbnail"
 import { Card } from "@/components/ui/card"
 
 export default function VideoSelector({ videos = [], selected, onSelect }) {
@@ -24,7 +25,7 @@ export default function VideoSelector({ videos = [], selected, onSelect }) {
             <div className="relative">
               {video.thumbnailUrl && (
                 <div className="relative aspect-video overflow-hidden rounded-t-lg bg-muted">
-                  <img
+                  <VideoThumbnail
                     src={video.thumbnailUrl}
                     alt={video.title}
                     className="w-full h-full object-cover"

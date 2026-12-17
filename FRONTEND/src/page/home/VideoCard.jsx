@@ -6,7 +6,7 @@ const VideoCard = ({ video }) => {
 
   return (
     <Card
-      onClick={() => navigate(`/watch/${video._id}`)}
+      onClick={() => navigate(`/videos/${video.id || video._id}`)}
       className="border-none shadow-none cursor-pointer"
     >
       <CardContent className="p-0 space-y-2">

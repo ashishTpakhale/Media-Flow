@@ -1,4 +1,5 @@
 import Hls from "hls.js"
+import { API_BASE_URL } from "../../../config/config"
 import { useEffect, useRef, useState, useCallback } from "react"
 import {
   Play, Pause, Volume2, VolumeX, Maximize, Minimize,
@@ -14,7 +15,7 @@ const formatTime = (seconds) => {
   return `${m}:${s.toString().padStart(2, "0")}`
 }
 
-const HlsPlayer = ({ src, onPlay, onPause, onEnded }) => {
+const HlsPlayer = ({ src, token, videoId, onPlay, onPause, onEnded }) => {
   const videoRef = useRef(null)
   const hlsRef = useRef(null)
   const containerRef = useRef(null)
@@ -33,19 +34,32 @@ const HlsPlayer = ({ src, onPlay, onPause, onEnded }) => {
   const [qualities, setQualities] = useState([])
   const [currentQuality, setCurrentQuality] = useState(-1)
   const [loading, setLoading] = useState(true)
-  const [seeking, setSeeking] = useState(false)
+  const [playbackError, setPlaybackError] = useState(false)
 
   // ── HLS Setup ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!src || !videoRef.current) return
+    const video = videoRef.current
+    const api = new URL(API_BASE_URL, window.location.origin)
+    const source = new URL(src, api)
+    if (source.origin !== api.origin || !source.pathname.startsWith("/api/videos/media/")) return
+    setPlaybackError(false)
 
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null }
 
     if (Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true, lowLatencyMode: true, backBufferLength: 90 })
+      const hls = new Hls({
+        enableWorker: true, lowLatencyMode: true, backBufferLength: 90,
+        xhrSetup(xhr, url) {
+          const asset = new URL(url, source)
+          if (token && asset.origin === api.origin && asset.pathname.startsWith("/api/videos/media/")) {
+            xhr.setRequestHeader("Authorization", `Bearer ${token}`)
+          }
+        },
+      })
       hlsRef.current = hls
-      hls.loadSource(src)
-      hls.attachMedia(videoRef.current)
+      hls.loadSource(source.href)
+      hls.attachMedia(video)
 
       let networkRetries = 0
 
@@ -60,14 +74,20 @@ const HlsPlayer = ({ src, onPlay, onPause, onEnded }) => {
       })
 
       hls.on(Hls.Events.ERROR, (_, data) => {
+        if ([401, 403, 404].includes(data.response?.code)) {
+          setLoading(false)
+          setPlaybackError(true)
+          hls.destroy()
+          return
+        }
         if (data.fatal) {
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             networkRetries++
             if (networkRetries <= 3) {
-              console.warn(`HLS Network error (attempt ${networkRetries}/3), retrying...`, data)
+              console.warn(`HLS Network error (attempt ${networkRetries}/3), retrying...`)
               hls.startLoad()
             } else {
-              console.error("HLS fatal network error: stream could not be loaded from", src)
+              console.error("HLS fatal network error: stream could not be loaded from")
               setLoading(false)
               hls.destroy()
             }
@@ -81,11 +101,39 @@ const HlsPlayer = ({ src, onPlay, onPause, onEnded }) => {
       })
 
       return () => hls.destroy()
-    } else if (videoRef.current.canPlayType("application/vnd.apple.mpegurl")) {
-      videoRef.current.src = src
-      setLoading(false)
+    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      const controller = new AbortController()
+      const authorize = async () => {
+        if (!token) return
+        const url = `${API_BASE_URL}/videos/stream/${encodeURIComponent(videoId)}?native=1`
+        const response = await fetch(url, {
+          credentials: "include", signal: controller.signal,
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        if (!response.ok) throw new Error("Playback unavailable")
+      }
+      const fail = () => {
+        if (!controller.signal.aborted) {
+          video.pause()
+          setPlaybackError(true)
+          setLoading(false)
+        }
+      }
+      authorize().then(() => {
+        if (controller.signal.aborted) return
+        video.crossOrigin = "use-credentials"
+        video.src = source.href
+        setLoading(false)
+      }).catch(fail)
+      const refresh = token ? setInterval(() => { authorize().catch(fail) }, 30_000) : null
+      return () => {
+        controller.abort()
+        clearInterval(refresh)
+        video.removeAttribute("src")
+        video.load()
+      }
     }
-  }, [src])
+  }, [src, token, videoId])
 
   // ── Controls auto-hide ─────────────────────────────────────────────────────
   const resetControlsTimer = useCallback(() => {
@@ -195,6 +243,12 @@ const HlsPlayer = ({ src, onPlay, onPause, onEnded }) => {
         onCanPlay={() => setLoading(false)}
       />
 
+      {playbackError && (
+        <div role="alert" className="absolute inset-0 z-10 grid place-items-center bg-black text-white">
+          Playback is unavailable.
+        </div>
+      )}
+
       {/* Loading spinner */}
       {loading && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -222,8 +276,6 @@ const HlsPlayer = ({ src, onPlay, onPause, onEnded }) => {
             ref={progressRef}
             className="relative h-1 group/progress cursor-pointer"
             onClick={handleSeek}
-            onMouseDown={() => setSeeking(true)}
-            onMouseUp={() => setSeeking(false)}
           >
             {/* Track */}
             <div className="absolute inset-0 rounded-full bg-white/20 hover:h-1.5 transition-all" />

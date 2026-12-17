@@ -15,61 +15,67 @@ export const useVideoData = (id, token, API_BASE) => {
   useEffect(() => {
     if (!id) return
 
+    const controller = new AbortController()
+    const options = {
+      signal: controller.signal,
+      timeout: 10000,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }
+    setVideo(null)
+    setStreamUrl(null)
+    setRelated([])
+    setLiked(false)
+    setDisliked(false)
+    setSubscribed(false)
+    setSubscriberCount(0)
+    setChannelId(null)
     const load = async () => {
       try {
         setLoading(true)
 
-        const [videoRes, streamRes, recRes, likeRes] = await Promise.all([
-          axios.get(`${API_BASE}/videos/${id}`),
-          axios.get(`${API_BASE}/videos/stream/${id}`),
-          axios.get(`${API_BASE}/videos/${id}/recommend`),
-          token
-            ? axios.get(`${API_BASE}/videos/${id}/likes`, {
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                },
-              })
-            : Promise.resolve(null),
-        ])
-
+        const videoRes = await axios.get(`${API_BASE}/videos/${id}`, options)
         const videoData = videoRes.data.video ?? videoRes.data
-
-        setVideo({
-          ...videoData,
-          likes: likeRes?.data?.totalLikes ?? videoData.likes,
-        })
-
-        setLiked(likeRes?.data?.likedByUser || false)
-        setStreamUrl(streamRes.data.streamUrl)
-        setRelated(recRes.data.videos ?? recRes.data ?? [])
-
+        if (controller.signal.aborted) return
+        setVideo(videoData)
+        setStreamUrl(videoData.streamUrl || null)
+        setLoading(false)
         const channelIdFromVideo = videoData.user?.id
         setChannelId(channelIdFromVideo)
+        const [recRes, likeRes] = await Promise.allSettled([
+          axios.get(`${API_BASE}/videos/${id}/recommend`, options),
+          axios.get(`${API_BASE}/videos/${id}/likes`, options),
+        ])
+        if (controller.signal.aborted) return
+
+        if (likeRes.status === "fulfilled") setVideo(prev => ({ ...prev, likes: likeRes.value?.data?.totalLikes ?? prev.likes }))
+
+        setLiked(likeRes.value?.data?.likedByUser || false)
+        setRelated(Array.isArray(recRes.value?.data?.videos) ? recRes.value.data.videos : [])
 
         if (channelIdFromVideo) {
-          const [subCountRes, subCheckRes] = await Promise.all([
-            axios.get(`${API_BASE}/subscribers/${channelIdFromVideo}`),
+          const [subCountRes, subCheckRes] = await Promise.allSettled([
+            axios.get(`${API_BASE}/subscribers/${channelIdFromVideo}`, options),
             token
-              ? axios.get(`${API_BASE}/subscribe/check/${channelIdFromVideo}`, {
-                  headers: {
-                    Authorization: `Bearer ${token}`,
-                  },
-                })
+              ? axios.get(`${API_BASE}/subscribe/check/${channelIdFromVideo}`, options)
               : Promise.resolve(null),
           ])
 
-          setSubscriberCount(subCountRes.data.subscribers || 0)
-          setSubscribed(subCheckRes?.data?.subscribed || false)
+          if (controller.signal.aborted) return
+          setSubscriberCount(subCountRes.value?.data?.subscribers || 0)
+          setSubscribed(subCheckRes.value?.data?.subscribed || false)
         }
-      } catch (err) {
-        console.error("Watch load failed:", err)
-        setVideo(null)
+      } catch {
+        if (!controller.signal.aborted) {
+          console.error("Watch load failed:")
+          setVideo(null)
+        }
       } finally {
-        setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     }
 
     load()
+    return () => controller.abort()
   }, [id, token, API_BASE])
 
   return {

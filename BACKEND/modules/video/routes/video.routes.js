@@ -4,9 +4,12 @@ const { completeUpload } = require("../controllers/completeUpload");
 const { updateUploadProgress } = require("../controllers/uploadProgress.controller");
 const {
   getVideoById,
+  getOwnerVideoStatus,
   getStreamUrl,
+  getMediaObject,
 } = require("../controllers/video.controller");
-const { authMiddleware } = require("../../../middleware/authMiddleware");
+const { authMiddleware, optionalAuth } = require("../../../middleware/authMiddleware");
+const { noStore, requireVideoAccess } = require("../videoAccess");
 const { cancelVideo } = require("../controllers/videoCancel.controller");
 const { deleteVideo } = require("../controllers/videoDelete.controller");
 const { updateVideo } = require("../controllers/videoUpdate.controller");
@@ -15,66 +18,60 @@ const { getRecommendationsForVideo } = require("../../recommendation/services/vi
 const { recordView } = require("../controllers/recordView.controller");
 const { getWatchRecommendations } = require("../../recommendation/controller/recommend.controller");
 const { getAutoplayNext } = require("../../recommendation/controller/autoplay.controller");
-const { likedvideos, likeVideo, unlikeVideo, getVideoLikes } = require("../../likes/controller/likedvideo.Controller");
-const {
-  getComments,
-  getReplies,
-  createComment,
-  editComment,
-  deleteComment,
-  toggleCommentLike,
-} = require("../../comment/controller/Comment.controller");
+const likeRoutes = require("../../likes/routes/videoLike.routes");
+const commentRoutes = require("../../comment/routes/comment.routes");
 const multer = require("multer");
-const upload = multer({ storage: multer.memoryStorage() });
+const { MAX_THUMBNAIL_BYTES } = require("../uploadPolicy");
+const thumbnail = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_THUMBNAIL_BYTES, files: 1, fields: 8, parts: 10, fieldSize: 16 * 1024 },
+}).single("thumbnail");
+
+function readUploadFields(req, res, next) {
+  thumbnail(req, res, (error) => {
+    if (!error) return next();
+    if (error.code === "LIMIT_FILE_SIZE") return res.status(413).json({ message: "Thumbnail exceeds the 5 MiB limit" });
+    return res.status(400).json({ message: "Invalid multipart upload metadata" });
+  });
+}
 
 const router = express.Router();
+router.use(noStore);
+const canView = requireVideoAccess();
 
-// liked videos routes FIRST
-router.get("/likedvideos", authMiddleware, likedvideos);
-router.post("/like/:videoId", authMiddleware, likeVideo);
-router.delete("/like/:videoId", authMiddleware, unlikeVideo);
+// Register the static liked-videos route before the parameterized video route.
+router.use(likeRoutes);
 
-const {
-  initChunkSession,
-  getChunkUploadUrl,
-  recordChunkUploaded,
-} = require("../controllers/chunkUpload.controller");
 const { directUploadFile } = require("../controllers/directUpload.controller");
 
 // Upload endpoints
-router.post("/upload/init", authMiddleware, upload.single("thumbnail"), createUpload);
+router.post("/upload/init", authMiddleware, readUploadFields, createUpload);
 router.post("/upload/complete", authMiddleware, completeUpload);
 router.put("/upload/progress/:videoId", authMiddleware, updateUploadProgress);
 router.put("/upload/direct-file/:videoId", authMiddleware, directUploadFile);
 
-// Chunked Upload endpoints (supports UploadSession & UploadChunk schema)
-router.post("/upload/chunk-init", authMiddleware, initChunkSession);
-router.post("/upload/chunk-url", authMiddleware, getChunkUploadUrl);
-router.post("/upload/chunk-complete", authMiddleware, recordChunkUploaded);
+router.post(["/upload/chunk-init", "/upload/chunk-url", "/upload/chunk-complete"], authMiddleware,
+  (req, res) => res.status(410).json({ message: "Chunked uploads are disabled. Use single-file upload." }));
 
 // Video endpoints
-router.get("/stream/:id", getStreamUrl);
-router.get("/:id", getVideoById);
+router.get("/stream/:id", optionalAuth, getStreamUrl);
+router.get("/media/:id/:file", optionalAuth, getMediaObject);
+router.get("/:id/status", authMiddleware, getOwnerVideoStatus);
+router.get("/:id", optionalAuth, getVideoById);
 
 router.post("/:id/cancel", authMiddleware, cancelVideo);
 router.delete("/:id", authMiddleware, deleteVideo);
 router.put("/:id", authMiddleware, updateVideo);
 
-router.get("/:id/recommendations", getRecommendationsForVideo);
-router.get("/:id/autoplay", authMiddleware, getAutoplayNext);
+router.get("/:id/recommendations", optionalAuth, canView, getRecommendationsForVideo);
+router.get("/:id/autoplay", authMiddleware, canView, getAutoplayNext);
 
-router.post("/:id/view", authMiddleware, recordView);
-router.get("/:id/recommend", getWatchRecommendations);
+router.post("/:id/view", authMiddleware, canView, recordView);
+router.get("/:id/recommend", optionalAuth, canView, getWatchRecommendations);
 
 router.post("/:id/retry-processing", authMiddleware, retryProcessing);
-router.get("/:id/likes", authMiddleware, getVideoLikes);
 
 // ─── COMMENT ROUTES ────────────────────────────────────────────────────────────
-router.get("/:id/comments", getComments);                                          
-router.post("/:id/comments", authMiddleware, createComment);                       
-router.put("/:id/comments/:commentId", authMiddleware, editComment);               
-router.delete("/:id/comments/:commentId", authMiddleware, deleteComment);          
-router.get("/:id/comments/:commentId/replies", getReplies);                        
-router.post("/:id/comments/:commentId/like", authMiddleware, toggleCommentLike);   
+router.use(commentRoutes);
 
 module.exports = router;

@@ -1,38 +1,37 @@
 
-const { PrismaClient } = require("@prisma/client");
-const { getPublicStorageUrl } = require("../../../config/storageUrl");
-const prisma = new PrismaClient();
+const { videoCard, videoFields } = require("../../video/videoPresentation");
+const { withAccessibleVideo, discoverableVideos } = require("../../video/videoAccess");
+const prisma = require("../../../lib/prisma");
 
 //send the video id to get the exact video from which the user subscribed
 const subscribeChannel = async (req, res) => {
   try {
     const subscriberId = req.user.id;
     const { channelId } = req.params;
-    const { videoId } = req.body;
-
-    if (subscriberId === channelId) {
-      return res.status(400).json({ message: "Cannot subscribe to yourself" });
+    const { videoId } = req.body || {};
+    if (subscriberId === channelId) return res.status(400).json({ message: "Cannot subscribe to yourself" });
+    if (videoId !== undefined && videoId !== null && (typeof videoId !== "string" || !videoId || videoId.length > 128)) {
+      return res.status(400).json({ message: "Invalid video attribution" });
     }
-
-    await prisma.subscription.upsert({
-      where: {
-        subscriberId_channelId: {
-          subscriberId,
-          channelId,
-        },
-      },
-      update: {},
-      create: {
-        subscriberId,
-        channelId,
-        subscribedFromVideoId: videoId || null,
-      },
-    });
+    const create = async (tx, attribution) => {
+      if (!await tx.user.findUnique({ where: { id: channelId }, select: { id: true } })) return false;
+      await tx.subscription.upsert({
+        where: { subscriberId_channelId: { subscriberId, channelId } },
+        update: {},
+        create: { subscriberId, channelId, subscribedFromVideoId: attribution },
+      });
+      return true;
+    };
+    const result = videoId
+      ? await withAccessibleVideo(prisma, videoId, subscriberId, (tx, video) =>
+          video.userId === channelId ? create(tx, video.id) : false)
+      : await prisma.$transaction(tx => create(tx, null));
+    if (!result) return res.status(404).json({ message: "Video or channel not found" });
 
     res.json({ message: "Subscribed successfully" });
 
   } catch (error) {
-    console.error("Subscribe error:", error);
+    console.error("Subscribe error:");
     res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -53,7 +52,7 @@ const unsubscribeChannel = async (req, res) => {
 
   } catch (error) {
 
-    console.error("Unsubscribe error:", error);
+    console.error("Unsubscribe error:");
     res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -63,7 +62,7 @@ const getSubscribedChannels = async (req, res) => {
 
     const subscriptions = await prisma.subscription.findMany({
       where: { subscriberId: userId },
-      include: {
+      select: { id: true, channelId: true, notifications: true, createdAt: true,
         channel: {
           select: {
             id: true,
@@ -82,7 +81,7 @@ const getSubscribedChannels = async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Fetch subscriptions error:", error);
+    console.error("Fetch subscriptions error:");
     res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -97,7 +96,7 @@ const getSubscriberCount = async (req, res) => {
     res.json({ subscribers: count });
 
   } catch (error) {
-    console.error("Subscriber count error:", error);
+    console.error("Subscriber count error:");
     res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -118,7 +117,7 @@ const checkSubscription = async (req, res) => {
     res.json({ subscribed: !!sub });
 
   } catch (error) {
-    console.error("Check subscription error:", error);
+    console.error("Check subscription error:");
     res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -146,33 +145,19 @@ const getSubscribedVideos = async (req, res) => {
     const videos = await prisma.video.findMany({
       where: {
         userId: { in: channelIds },
-        status: "READY",
-        visibility: "PUBLIC",
+        ...discoverableVideos(),
       },
       orderBy: { createdAt: "desc" },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            avatarUrl: true,
-          },
-        },
-      },
+      select: videoFields,
     });
 
-    const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
     return res.json({
       success: true,
-      videos: videos.map((v) => ({
-        ...v,
-        thumbnailUrl: getPublicStorageUrl(processedBucket, v.thumbnailUrl),
-        views: Number(v.views),
-      })),
+      videos: videos.map(videoCard),
     });
 
   } catch (error) {
-    console.error("Subscribed videos error:", error);
+    console.error("Subscribed videos error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };

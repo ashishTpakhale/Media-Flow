@@ -76,7 +76,7 @@ const CommentInput = ({
       const len = initialValue.length
       textareaRef.current.setSelectionRange(len, len)
     }
-  }, [])
+  }, [autoFocus, initialValue])
 
   const autoResize = () => {
     const el = textareaRef.current
@@ -212,14 +212,14 @@ const CommentItem = ({
     setLoadingReplies(true)
     try {
       const { data } = await axios.get(
-        `${API_BASE_URL}/videos/${videoId}/comments/${comment.id}/replies?page=${page}&limit=10`
+        `${API_BASE_URL}/videos/${videoId}/comments/${comment.id}/replies?page=${page}&limit=10`, { headers: token ? { Authorization: `Bearer ${token}` } : {} }
       )
       if (page === 1) setReplies(data.replies)
       else setReplies((prev) => [...prev, ...data.replies])
       setRepliesTotal(data.pagination.total)
       setRepliesPage(page)
-    } catch (err) {
-      console.error("loadReplies error:", err)
+    } catch {
+      console.error("loadReplies error:")
     } finally {
       setLoadingReplies(false)
     }
@@ -245,8 +245,8 @@ const CommentItem = ({
       setRepliesTotal((prev) => prev + 1)
       setShowReplies(true)
       setReplying(false)
-    } catch (err) {
-      console.error("handleReplySubmit error:", err)
+    } catch {
+      console.error("handleReplySubmit error:")
     }
   }
 
@@ -259,8 +259,8 @@ const CommentItem = ({
       )
       onUpdated?.(data)
       setEditing(false)
-    } catch (err) {
-      console.error("handleEditSubmit error:", err)
+    } catch {
+      console.error("handleEditSubmit error:")
     }
   }
 
@@ -272,8 +272,8 @@ const CommentItem = ({
         headers: { Authorization: `Bearer ${token}` },
       })
       onDeleted?.(comment.id)
-    } catch (err) {
-      console.error("handleDelete error:", err)
+    } catch {
+      console.error("handleDelete error:")
     }
   }
 
@@ -291,7 +291,7 @@ const CommentItem = ({
       )
       setLiked(data.liked)
       setLikes(data.likes)
-    } catch (err) {
+    } catch {
       setLiked(prevLiked)
       setLikes(prevLikes)
     }
@@ -500,7 +500,7 @@ const CommentSection = ({ videoId, currentUser, token, initialCount = 0 }) => {
       setError(null)
       try {
         const { data } = await axios.get(
-          `${API_BASE_URL}/videos/${videoId}/comments?page=${pageNum}&limit=20&sort=${currentSort}`
+          `${API_BASE_URL}/videos/${videoId}/comments?page=${pageNum}&limit=20&sort=${currentSort}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} }
         )
         setComments((prev) =>
           reset || pageNum === 1 ? data.comments : [...prev, ...data.comments]
@@ -515,12 +515,12 @@ const CommentSection = ({ videoId, currentUser, token, initialCount = 0 }) => {
         setLoadingMore(false)
       }
     },
-    [videoId, sort]
+    [videoId, sort, token]
   )
 
   useEffect(() => {
     fetchComments(1, sort, true)
-  }, [videoId, sort])
+  }, [fetchComments, sort])
 
   const handleNewComment = async (content) => {
     try {
@@ -531,8 +531,8 @@ const CommentSection = ({ videoId, currentUser, token, initialCount = 0 }) => {
       )
       setComments((prev) => [data, ...prev])
       setTotal((prev) => prev + 1)
-    } catch (err) {
-      console.error("handleNewComment error:", err)
+    } catch {
+      console.error("handleNewComment error:")
     }
   }
 

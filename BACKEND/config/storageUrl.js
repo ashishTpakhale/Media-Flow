@@ -9,7 +9,7 @@ function getPublicStorageUrl(bucket, key) {
   // If already a full URL
   if (key.startsWith("http://") || key.startsWith("https://")) {
     if (key.includes("undefined.supabase.co")) {
-      const endpoint = process.env.S3_PUBLIC_ENDPOINT || process.env.S3_ENDPOINT || "http://localhost:9000";
+      const endpoint = (process.env.S3_PUBLIC_ENDPOINT || process.env.S3_ENDPOINT || "http://localhost:9000").replace(/\/+$/, "");
       return key.replace("https://undefined.supabase.co/storage/v1/object/public", endpoint);
     }
     return key;
@@ -21,7 +21,7 @@ function getPublicStorageUrl(bucket, key) {
   }
 
   // Standard S3 / MinIO local endpoint
-  const endpoint = process.env.S3_PUBLIC_ENDPOINT || process.env.S3_ENDPOINT || "http://localhost:9000";
+  const endpoint = (process.env.S3_PUBLIC_ENDPOINT || process.env.S3_ENDPOINT || "http://localhost:9000").replace(/\/+$/, "");
   return `${endpoint}/${bucket}/${key}`;
 }
 

@@ -1,5 +1,5 @@
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const { discoverableVideos } = require("../../video/videoAccess");
+const prisma = require("../../../lib/prisma");
 const { getVideoRecommendations } = require("../../../services/videoRecommendation.service");
 
 async function getNextAutoplayVideo({ videoId, userId }) {
@@ -26,8 +26,7 @@ async function getNextAutoplayVideo({ videoId, userId }) {
   const sameCreatorNext = await prisma.video.findFirst({
     where: {
       userId: currentVideo.userId,
-      status: "READY",
-      visibility: "PUBLIC",
+      ...discoverableVideos(),
       NOT: {
         id: { in: [videoId, ...watchedIds] },
       },
@@ -58,8 +57,7 @@ async function getNextAutoplayVideo({ videoId, userId }) {
   // 5️ Trending fallback
   const trending = await prisma.video.findFirst({
     where: {
-      status: "READY",
-      visibility: "PUBLIC",
+      ...discoverableVideos(),
       NOT: {
         id: { in: [videoId, ...watchedIds] },
       },

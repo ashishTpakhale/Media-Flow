@@ -1,5 +1,5 @@
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const { discoverableVideos } = require("../modules/video/videoAccess");
+const prisma = require("../lib/prisma");
 
 /**
  * Phase 4: Collaborative filtering
@@ -35,8 +35,7 @@ const getCollaborativeVideos = async (userId) => {
   // Videos those users watched (excluding already watched)
   const videos = await prisma.video.findMany({
     where: {
-      status: "READY",
-      visibility: "PUBLIC",
+      ...discoverableVideos(),
       watchHistory: {
         some: {
           userId: { in: userIds },

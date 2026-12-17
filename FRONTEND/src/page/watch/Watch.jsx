@@ -7,13 +7,18 @@ import CommentSection from "./CommentSection"
 import { useVideoData } from "./data/userVideoData"
 import { useViewTracking } from "./data/useViewTracker"
 import { useVideoActions } from "./data/uservideeoAction"
+import { getSessionToken, getSessionUser } from "../../lib/session"
 import { API_BASE_URL } from "../../../config/config"
 
 const Watch = () => {
   const { id } = useParams()
-  const token = localStorage.getItem("token")
+  return <WatchPage key={id} id={id} />
+}
+
+const WatchPage = ({ id }) => {
+  const token = getSessionToken()
   const [showFullDescription, setShowFullDescription] = useState(false)
-const currentUser = JSON.parse(localStorage.getItem("user") || "null")
+const currentUser = getSessionUser()
   // const currentUser = (() => {
   //   if (!token) return null
   //   try {
@@ -36,7 +41,7 @@ const currentUser = JSON.parse(localStorage.getItem("user") || "null")
   } = useVideoData(id, token, API_BASE_URL)
 
 const {
-  watchStartRef, sentViewRef, viewIntervalRef,
+  viewIntervalRef,
   onVideoPlay, onVideoPause,        // ← use these now
   sendView, sendWatchTimeUpdate, getWatchDuration
 } = useViewTracking(id, token, API_BASE_URL)
@@ -125,6 +130,8 @@ const {
               {streamUrl ? (
                <HlsPlayer
   src={streamUrl}
+  token={token}
+  videoId={id}
   onPlay={() => {
     onVideoPlay()                   // ← start timer
     if (viewIntervalRef.current) clearTimeout(viewIntervalRef.current)
@@ -173,6 +180,7 @@ const {
             {/* Comments */}
             <div className="border-t border-zinc-200 dark:border-zinc-800 pt-6">
               <CommentSection
+                key={id}
                 videoId={id}
                 currentUser={currentUser}
                 token={token}

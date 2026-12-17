@@ -21,14 +21,14 @@ const LikedVideos = () => {
           headers: { Authorization: `Bearer ${token}` },
         })
         setVideos(res.data.data || [])
-      } catch (err) {
-        console.error("Failed to fetch liked videos:", err)
+      } catch {
+        console.error("Failed to fetch liked videos:")
       } finally {
         setLoading(false)
       }
     }
     fetchLikedVideos()
-  }, [])
+  }, [token])
 
   const removeLike = async (videoId) => {
     try {
@@ -36,8 +36,8 @@ const LikedVideos = () => {
         headers: { Authorization: `Bearer ${token}` },
       })
       setVideos(prev => prev.filter(v => v.video.id !== videoId))
-    } catch (err) {
-      console.error("Failed to remove like:", err)
+    } catch {
+      console.error("Failed to remove like:")
     }
   }
 

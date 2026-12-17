@@ -84,7 +84,7 @@ function blendResults(videos, channels, limit = 20, cursor = null) {
     };
 
   } catch (error) {
-    console.error("Blend service error:", error);
+    console.error("Blend service error");
     // Return safe empty response
     return {
       items: [],

@@ -64,7 +64,7 @@ export function SignupForm({ ...props }: React.ComponentProps<typeof Card>) {
       }
 
       alert("Account created successfully")
-      navigate("/Signin")
+      navigate("/signin")
     } catch (err) {
       alert("Server not reachable")
     } finally {

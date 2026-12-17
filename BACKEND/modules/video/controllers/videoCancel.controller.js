@@ -1,54 +1,23 @@
-const { PrismaClient } = require("@prisma/client");
-const { DeleteObjectCommand } = require("@aws-sdk/client-s3");
+const prisma = require("../../../lib/prisma");
+const { retireVideo } = require("../../../queues/mediaCleanup");
 const { videoQueue } = require("../../../queues/videoQueue");
-const { s3 } = require("../../../config/s3"); 
+const { processingJobId } = require("../../../queues/processingJobs");
+const { emitVideoUpdate } = require("../../../websocket");
 
-const prisma = new PrismaClient();
-
-const cancelVideo = async (req, res) => {
+async function cancelVideo(req, res) {
   const { id } = req.params;
   const userId = req.user.id;
-
-  const video = await prisma.video.findUnique({ where: { id } });
-
-  if (!video || video.userId !== userId) {
-    return res.status(404).json({ message: "Video not found" });
+  try {
+    const video = await prisma.$transaction(tx => retireVideo(tx, id, userId, false));
+    if (video === null) return res.status(404).json({ message: "Video not found" });
+    if (!video) return res.status(409).json({ message: "Cannot cancel video now" });
+    const jobId = video.processingGeneration ? processingJobId(id, video.processingGeneration) : id;
+    void videoQueue.remove(jobId).catch(() => {});
+    emitVideoUpdate(userId, id, { status: "CANCELLED" });
+    return res.json({ message: "Video cancelled", status: "CANCELLED" });
+  } catch {
+    return res.status(503).json({ message: "Could not cancel the upload. Try again." });
   }
-
-  if (!["UPLOADING", "PROCESSING"].includes(video.status)) {
-    return res.status(400).json({ message: "Cannot cancel video now" });
-  }
-
-  // Remove queue job if exists
-  await videoQueue.remove(id).catch(() => {});
-
-  // Delete raw file
-  if (video.originalFileUrl) {
-    await s3.send(
-      new DeleteObjectCommand({
-        Bucket: process.env.S3_RAW_BUCKET,
-        Key: video.originalFileUrl,
-      })
-    ).catch(() => {});
-  }
-
-  await prisma.video.update({
-    where: { id },
-    data: { status: "CANCELLED", visibility: "PRIVATE" },
-  });
-
-  await prisma.uploadSession.updateMany({
-    where: { videoId: id },
-    data: { status: "CANCELLED" },
-  }).catch(() => {});
-
-  const { emitVideoUpdate } = require("../../../websocket");
-  emitVideoUpdate(userId, id, {
-    status: "CANCELLED",
-    message: "Video upload was cancelled by user",
-  });
-
-  res.json({ message: "Video cancelled", status: "CANCELLED" });
-};
+}
 
 module.exports = { cancelVideo };

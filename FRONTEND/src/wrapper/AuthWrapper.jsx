@@ -1,60 +1,48 @@
-import { Navigate, useNavigate } from "react-router-dom";
-import { useEffect } from "react";
-
-const isTokenExpired = (token) => {
-  try {
-    const payload = JSON.parse(atob(token.split(".")[1]));
-    if (!payload.exp) return false;
-    return Date.now() >= payload.exp * 1000;
-  } catch {
-    return true;
-  }
-};
-
-const getTokenExpiryMs = (token) => {
-  try {
-    const payload = JSON.parse(atob(token.split(".")[1]));
-    if (!payload.exp) return null;
-    return payload.exp * 1000 - Date.now();
-  } catch {
-    return null;
-  }
-};
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { getSessionToken, tokenClaims, clearSession } from "../lib/session";
+import { API_BASE_URL } from "../../config/config";
 
 const AuthWrapper = ({ children }) => {
   const navigate = useNavigate();
-  const token = localStorage.getItem("token");
+  const location = useLocation();
+  const token = getSessionToken();
+  const [verified, setVerified] = useState(null);
+  const [failed, setFailed] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const destination = location.pathname + location.search + location.hash;
 
-  // Check expiry on mount and auto-logout when token expires
   useEffect(() => {
-    if (!token) return;
+    if (!token) { clearSession(); return; }
+    const controller = new AbortController();
+    const signOut = () => {
+      if (localStorage.getItem("token") !== token) return;
+      clearSession();
+      navigate("/signin", { replace: true, state: { from: destination } });
+    };
+    const timer = setTimeout(signOut, Math.min(tokenClaims(token).exp * 1000 - Date.now(), 2147483647));
+    fetch(API_BASE_URL + "/aboutme", {
+      headers: { Authorization: "Bearer " + token }, signal: controller.signal,
+    }).then(response => {
+      if (controller.signal.aborted) return;
+      if ([401, 404].includes(response.status)) signOut();
+      else if (response.ok) { setVerified(token); setFailed(null); }
+      else setFailed(token);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(token); });
+    const onStorage = () => { if (!getSessionToken()) navigate("/signin", { replace: true, state: { from: destination } }); };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [token, destination, navigate, attempt]);
 
-    const msUntilExpiry = getTokenExpiryMs(token);
-    if (msUntilExpiry === null) return;
-
-    if (msUntilExpiry <= 0) {
-      localStorage.removeItem("token");
-      localStorage.removeItem("user");
-      navigate("/signin", { replace: true });
-      return;
-    }
-
-    // Auto logout exactly when token expires
-    const timer = setTimeout(() => {
-      localStorage.removeItem("token");
-      localStorage.removeItem("user");
-      navigate("/signin", { replace: true });
-    }, msUntilExpiry);
-
-    return () => clearTimeout(timer);
-  }, [token]);
-
-  if (!token || isTokenExpired(token)) {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-    return <Navigate to="/signin" replace />;
-  }
-
+  if (!token) return <Navigate to="/signin" replace state={{ from: destination }} />;
+  if (verified !== token) return <div className="p-8 text-center">
+    {failed === token ? <><p>Unable to verify your session.</p><button onClick={() => { setFailed(null); setAttempt(n => n + 1); }}
+      className="mt-3 underline">Try again</button></> : <p>Checking your session...</p>}
+  </div>;
   return children;
 };
 

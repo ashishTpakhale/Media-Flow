@@ -12,8 +12,8 @@ export const getSearchHistory = () => {
   try {
     const history = localStorage.getItem(SEARCH_HISTORY_KEY)
     return history ? JSON.parse(history) : []
-  } catch (error) {
-    console.error("Failed to load search history:", error)
+  } catch {
+    console.error("Failed to load search history:")
     return []
   }
 }
@@ -45,8 +45,8 @@ export const addSearchToHistory = (query, thumbnailUrl = null) => {
     localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(updated))
     
     return updated
-  } catch (error) {
-    console.error("Failed to save search history:", error)
+  } catch {
+    console.error("Failed to save search history:")
     return getSearchHistory()
   }
 }
@@ -61,8 +61,8 @@ export const deleteSearchFromHistory = (query) => {
     const filtered = history.filter(item => item.query !== query)
     localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(filtered))
     return filtered
-  } catch (error) {
-    console.error("Failed to delete search:", error)
+  } catch {
+    console.error("Failed to delete search:")
     return getSearchHistory()
   }
 }
@@ -74,8 +74,8 @@ export const clearSearchHistory = () => {
   try {
     localStorage.removeItem(SEARCH_HISTORY_KEY)
     return []
-  } catch (error) {
-    console.error("Failed to clear search history:", error)
+  } catch {
+    console.error("Failed to clear search history:")
     return getSearchHistory()
   }
 }

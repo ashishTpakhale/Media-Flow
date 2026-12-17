@@ -1,4 +1,5 @@
-const { getNextAutoplayVideo } = require("../../../services/videoRecommendation.service");
+const { discoverableCards } = require("../../video/discoverableCards");
+const { getNextAutoplayVideo } = require("../services/videoAutoplay.service");
 
 const getAutoplayNext = async (req, res) => {
   try {
@@ -14,9 +15,10 @@ const getAutoplayNext = async (req, res) => {
       return res.json({ next: null });
     }
 
-    res.json({ next: nextVideo });
+    const [current] = await discoverableCards([nextVideo]);
+    res.json({ next: current ? { ...current, autoplayReason: nextVideo.autoplayReason } : null });
   } catch (err) {
-    console.error("Autoplay error:", err);
+    console.error("Autoplay error:");
     res.status(500).json({ message: "Autoplay failed" });
   }
 };

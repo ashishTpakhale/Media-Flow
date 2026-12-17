@@ -1,56 +1,65 @@
-const { PrismaClient } = require("@prisma/client");
 const { getTrendingVideos } = require("../services/feed.service");
 const { getHybridFeed } = require("../../recommendation/services/hybridRank.service");
 
-const prisma = new PrismaClient();
+const prisma = require("../../../lib/prisma");
 const PAGE_SIZE = 10;
 
-const { getPublicStorageUrl } = require("../../../config/storageUrl");
+const { discoverableVideos } = require("../../video/videoAccess");
+const { videoCard, videoFields } = require("../../video/videoPresentation");
+const { discoverableCards } = require("../../video/discoverableCards");
 
-function serializeVideo(video) {
-  const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
-  return {
-    ...video,
-    thumbnailUrl: getPublicStorageUrl(processedBucket, video.thumbnailUrl),
-    views: Number(video.views),
-    fileSize: video.fileSize ? Number(video.fileSize) : null,
-  };
+function decodeCursor(cursor) {
+  if (cursor === undefined) return null;
+  if (typeof cursor !== "string" || cursor.length > 512 || !/^[a-zA-Z0-9_-]+$/.test(cursor)) throw new Error("Invalid feed cursor");
+  const tuple = JSON.parse(Buffer.from(cursor, "base64url").toString());
+  if (!Array.isArray(tuple) || tuple.length !== 2) throw new Error("Invalid feed cursor");
+  const [createdAt, id] = tuple;
+  const date = new Date(createdAt);
+  if (!Number.isFinite(date.getTime()) || date.toISOString() !== createdAt || typeof id !== "string" || !id || id.length > 128) {
+    throw new Error("Invalid feed cursor");
+  }
+  return { date, id };
+}
+
+function encodeCursor(last, field) {
+  return Buffer.from(JSON.stringify([last[field].toISOString(), last.id])).toString("base64url");
+}
+
+function beforeCursor(anchor, field) {
+  return anchor ? { OR: [
+    { [field]: { lt: anchor.date } },
+    { [field]: anchor.date, id: { lt: anchor.id } },
+  ] } : {};
 }
 
 const getHomeFeed = async (req, res) => {
   try {
-    const { cursor } = req.query;
+    let anchor;
+    try { anchor = decodeCursor(req.query.cursor); }
+    catch { return res.status(400).json({ message: "Invalid feed cursor" }); }
 
     const videos = await prisma.video.findMany({
       where: {
-        status: "READY",
-        visibility: "PUBLIC",
+        AND: [discoverableVideos(), beforeCursor(anchor, "createdAt")],
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: PAGE_SIZE + 1,
-      ...(cursor && {
-        cursor: { createdAt: new Date(cursor) },
-        skip: 1,
-      }),
-      include: {
-        user: {
-          select: { id: true, username: true, avatarUrl: true },
-        },
-      },
+      select: videoFields,
     });
 
     let nextCursor = null;
     if (videos.length > PAGE_SIZE) {
-      const nextItem = videos.pop();
-      nextCursor = nextItem.createdAt;
+      videos.pop();
+      const last = videos.at(-1);
+      nextCursor = encodeCursor(last, "createdAt");
     }
 
     res.json({
-      videos: videos.map(serializeVideo),
+      videos: videos.map(videoCard),
       nextCursor,
     });
   } catch (err) {
-    console.error("Home feed error:", err);
+    console.error("Home feed error:");
     res.status(500).json({ message: "Failed to load feed" });
   }
 };
@@ -60,10 +69,10 @@ const getTrendingFeed = async (req, res) => {
     const videos = await getTrendingVideos();
 
     res.json({
-      videos: videos.map(serializeVideo),
+      videos: await discoverableCards(videos),
     });
   } catch (err) {
-    console.error("Trending feed error:", err);
+    console.error("Trending feed error:");
     res.status(500).json({ message: "Failed to load trending feed" });
   }
 };
@@ -73,9 +82,9 @@ const getHybridHomeFeed = async (req, res) => {
     const userId = req.user.id;
     const videos = await getHybridFeed(userId);
 
-    res.json({ videos });
+    res.json({ videos: await discoverableCards(videos) });
   } catch (err) {
-    console.error("Hybrid feed error:", err);
+    console.error("Hybrid feed error:");
     res.status(500).json({ message: "Failed to load hybrid feed" });
   }
 };
@@ -96,7 +105,7 @@ const deleteHistoryItem = async (req, res) => {
 
     return res.json({ message: "History item deleted" });
   } catch (error) {
-    console.error("Delete history error:", error);
+    console.error("Delete history error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -110,69 +119,54 @@ const clearAllHistory = async (req, res) => {
 
     return res.json({ message: "All history cleared" });
   } catch (error) {
-    console.error("Clear history error:", error);
+    console.error("Clear history error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
 const getWatchHistory = async (req, res) => {
   try {
     const userId = req.user.id;
-    const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
 
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 10;
-    const skip = (page - 1) * limit;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+    let anchor;
+    try { anchor = decodeCursor(req.query.cursor); }
+    catch { return res.status(400).json({ message: "Invalid feed cursor" }); }
+    const skip = anchor ? 0 : (page - 1) * limit;
 
     const historyEntries = await prisma.watchHistory.findMany({
       where: {
         userId,
-        video: {
-          status: "READY",
-          visibility: "PUBLIC",
-        },
+        video: discoverableVideos(),
+        ...beforeCursor(anchor, "watchedAt"),
       },
-      orderBy: {
-        watchedAt: "desc",
-      },
+      orderBy: [{ watchedAt: "desc" }, { id: "desc" }],
       skip,
-      take: limit,
+      take: limit + 1,
       include: {
-        video: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                username: true,
-                displayName: true,
-                avatarUrl: true,
-              },
-            },
-          },
-        },
+        video: { select: videoFields },
       },
     });
 
+    const hasMore = historyEntries.length > limit;
+    if (hasMore) historyEntries.pop();
+    const nextCursor = hasMore ? encodeCursor(historyEntries.at(-1), "watchedAt") : null;
     const formatted = historyEntries.map((entry) => ({
       ...entry,
-      video: entry.video
-        ? {
-            ...entry.video,
-            thumbnailUrl: getPublicStorageUrl(processedBucket, entry.video.thumbnailUrl),
-            views: Number(entry.video.views),
-          }
-        : null,
+      video: entry.video ? videoCard(entry.video) : null,
     }));
 
     return res.json({
       success: true,
       page,
       limit,
+      nextCursor,
       data: formatted,
     });
 
 
   } catch (error) {
-    console.error("History Feed Error:", error);
+    console.error("History Feed Error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };

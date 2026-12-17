@@ -1,3 +1,4 @@
+const { discoverableVideos } = require("../../video/videoAccess");
 const prisma = require("../../../lib/prisma");
 const redis = require("../../../lib/redis");
 
@@ -41,6 +42,7 @@ module.exports = {
           WHERE
             status = 'READY'
             AND visibility = 'PUBLIC'
+            AND ("scheduledAt" IS NULL OR "scheduledAt" <= CURRENT_TIMESTAMP)
             AND (
               "searchVector" @@ plainto_tsquery('english', ${normalizedQuery})
               OR title ILIKE ${'%' + normalizedQuery + '%'}
@@ -54,8 +56,7 @@ module.exports = {
         const fallbackVideos = await prisma.video.findMany({
           where: {
             title: { contains: normalizedQuery, mode: "insensitive" },
-            status: "READY",
-            visibility: "PUBLIC",
+            ...discoverableVideos(),
           },
           select: { id: true },
           take: 2000,
@@ -102,8 +103,7 @@ module.exports = {
             startsWith: significantTokens[0] || normalizedQuery,
             mode: "insensitive",
           },
-          status: "READY",
-          visibility: "PUBLIC",
+          ...discoverableVideos(),
         },
         select: { id: true },
         take: 2000,
@@ -136,7 +136,8 @@ module.exports = {
             similarity(title, ${normalizedQuery}) > 0.3
             AND status = 'READY'
             AND visibility = 'PUBLIC'
-          ORDER BY sim DESC
+            AND ("scheduledAt" IS NULL OR "scheduledAt" <= CURRENT_TIMESTAMP)
+          ORDER BY title <-> ${normalizedQuery}
           LIMIT 2000;
         `;
         fuzzyVideos.forEach(v => recordVideoScore(v.id, v.sim || 0.5));
@@ -152,7 +153,7 @@ module.exports = {
           FROM "User"
           WHERE
             similarity(username, ${normalizedQuery}) > 0.3
-          ORDER BY sim DESC
+          ORDER BY username <-> ${normalizedQuery}
           LIMIT 1000;
         `;
         fuzzyChannels.forEach(c => recordChannelScore(c.id, c.sim || 0.5));
@@ -178,6 +179,7 @@ module.exports = {
               "searchVector" @@ to_tsquery('english', ${tokenQuery})
               AND status = 'READY'
               AND visibility = 'PUBLIC'
+              AND ("scheduledAt" IS NULL OR "scheduledAt" <= CURRENT_TIMESTAMP)
             LIMIT 2000;
           `;
           tokenVideos.forEach(v => recordVideoScore(v.id, v.rank ? Math.min(v.rank, 0.6) : 0.4));

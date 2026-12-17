@@ -1,5 +1,5 @@
 import axios from "axios"
-import { useNavigate } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 
 export const useVideoActions = (
   id,
@@ -17,6 +17,10 @@ export const useVideoActions = (
   video,
   setVideo
 ) => {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const signIn = () => navigate("/signin", { state: { from: location.pathname + location.search } })
+
   const refreshVideoLikes = async () => {
     try {
       const res = await axios.get(`${API_BASE}/videos/${id}/likes`, {
@@ -34,14 +38,14 @@ export const useVideoActions = (
         ...prev,
         likes: res.data.totalLikes,
       }))
-    } catch (err) {
-      console.error("Failed to refresh likes:", err)
+    } catch {
+      console.error("Failed to refresh likes:")
     }
   }
 
   const handleLike = async () => {
     if (!token) {
-      navigate('/signin')
+      signIn()
       return
     }
 
@@ -78,13 +82,14 @@ export const useVideoActions = (
       }
       await refreshVideoLikes()
     } catch (err) {
-      console.error("Like action failed:", err)
+      if (err.response?.status === 401) signIn()
+      else console.error("Like action failed:")
     }
   }
 
   const handleDislike = async () => {
     if (!token) {
-      navigate('/signin')
+      signIn()
       return
     }
 
@@ -105,8 +110,8 @@ export const useVideoActions = (
             likes: Math.max((prev.likes || 1) - 1, 0),
           }))
           await refreshVideoLikes()
-        } catch (err) {
-          console.error("Unlike on dislike failed:", err)
+        } catch {
+          console.error("Unlike on dislike failed:")
         }
       }
     }
@@ -118,10 +123,8 @@ export const useVideoActions = (
   }
 
   const handleSubscribe = async () => {
-    if (!token || !channelId) {
-         navigate('/signin')
-      return
-    }
+    if (!token) { signIn(); return }
+    if (!channelId) return
 
     try {
       if (subscribed) {
@@ -150,7 +153,8 @@ export const useVideoActions = (
         setSubscriberCount(prev => prev + 1)
       }
     } catch (err) {
-      console.error("Subscription action failed:", err)
+      if (err.response?.status === 401) signIn()
+      else console.error("Subscription action failed:")
     }
   }
 

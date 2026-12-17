@@ -1,4 +1,5 @@
 import { SOCKET_URL } from "../../config/config"
+import { getSessionToken } from "./session"
 import { io } from "socket.io-client"
 
 
@@ -13,7 +14,7 @@ export const socket = io(SOCKET_URL, {
  * Call this AFTER token exists
  */
 export const connectSocket = () => {
-  const token = localStorage.getItem("token")
+  const token = getSessionToken()
   if (!token) {
     console.warn("Socket not connected: token missing")
     return
@@ -31,9 +32,4 @@ export const connectSocket = () => {
 /**
  * Disconnect socket safely
  */
-export const disconnectSocket = () => {
-  if (socket.connected) {
-    socket.disconnect()
-    console.log("Socket disconnected")
-  }
-}
+export const disconnectSocket = () => { socket.disconnect() }

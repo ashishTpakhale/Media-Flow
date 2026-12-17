@@ -34,8 +34,8 @@ const AboutModal = ({ aboutModalOpen, setAboutModalOpen }) => {
             // Handle the { success: true, data: {...} } structure
             setProfile(result.data || null);
           }
-        } catch (error) {
-          console.error("Failed to fetch profile:", error);
+        } catch {
+          console.error("Failed to fetch profile:");
         } finally {
           setLoading(false);
         }

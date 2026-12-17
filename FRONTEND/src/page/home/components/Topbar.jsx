@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { useEffect, useState, useRef } from "react"
+import { clearSession, getSessionUser } from "../../../lib/session"
 import { useNavigate } from "react-router-dom"
 import {
   getSearchHistory,
@@ -37,7 +38,6 @@ const Topbar = ({
   setSidebarOpen,
   darkMode,
   toggleDarkMode,
-  handleCreateClick,
 }) => {
   const navigate = useNavigate()
   const searchInputRef = useRef(null)
@@ -46,17 +46,12 @@ const Topbar = ({
 
   const [query, setQuery] = useState("")
   const [showDropdown, setShowDropdown] = useState(false)
-  const [searchHistory, setSearchHistory] = useState([])
+  const [searchHistory, setSearchHistory] = useState(getSearchHistory)
   const [hoveredItem, setHoveredItem] = useState(null)
   // Mobile: toggle full-width search bar
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
 
-  const user = JSON.parse(localStorage.getItem("user"))
-
-  // Load search history on mount
-  useEffect(() => {
-    setSearchHistory(getSearchHistory())
-  }, [])
+  const user = getSessionUser()
 
   // Focus mobile search input when it opens
   useEffect(() => {
@@ -94,13 +89,10 @@ const Topbar = ({
 
 
 
-  const handleSignout = () => { 
-  return () => {
-    localStorage.removeItem("token")
-    localStorage.removeItem("user")
-    navigate("/signin")
+  const handleSignout = () => {
+    clearSession()
+    navigate("/signin", { replace: true })
   }
-}
   const handleKeyDown = (e) => {
     if (e.key === "Enter") handleSearch()
     if (e.key === "Escape") setMobileSearchOpen(false)
@@ -124,9 +116,9 @@ const Topbar = ({
   }
 
   // Shared search dropdown content
-  const SearchDropdown = ({ inputRef, containerRef }) => (
+  const renderSearchDropdown = () => (
     <div
-      ref={containerRef}
+      ref={dropdownRef}
       className="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-lg shadow-xl max-h-[70vh] overflow-y-auto z-50"
     >
       {searchHistory.length > 0 && (
@@ -233,7 +225,7 @@ const Topbar = ({
             </Button>
 
             {showDropdown && (
-              <SearchDropdown inputRef={mobileSearchInputRef} containerRef={dropdownRef} />
+              renderSearchDropdown()
             )}
           </div>
         </div>
@@ -423,8 +415,8 @@ const Topbar = ({
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
-              onClick={handleSignout()}
-              >Sign out</DropdownMenuItem>
+              onClick={handleSignout}
+              >{user ? "Sign out" : "Sign in"}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

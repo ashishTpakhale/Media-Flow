@@ -1,3 +1,4 @@
+const { discoverableCards } = require("../../video/discoverableCards");
 const {
   getVideoRecommendations,
 } = require("../../../services/videoRecommendation.service");
@@ -8,9 +9,9 @@ const getRecommendationsForVideo = async (req, res) => {
 
     const recommendations = await getVideoRecommendations(videoId);
 
-    res.json({ recommendations });
+    res.json({ recommendations: await discoverableCards(recommendations) });
   } catch (err) {
-    console.error("Video recommendation error:", err);
+    console.error("Video recommendation error:");
     res.status(500).json({ message: "Failed to load recommendations" });
   }
 };

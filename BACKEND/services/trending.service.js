@@ -1,5 +1,5 @@
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const { discoverableVideos } = require("../modules/video/videoAccess");
+const prisma = require("../lib/prisma");
 
 /**
  * Phase 3 — Trending Videos
@@ -8,8 +8,7 @@ const prisma = new PrismaClient();
 const getTrendingVideos = async () => {
   const videos = await prisma.video.findMany({
     where: {
-      status: "READY",
-      visibility: "PUBLIC",
+      ...discoverableVideos(),
     },
     orderBy: [
       { views: "desc" },       // popularity

@@ -1,13 +1,13 @@
-const { PrismaClient } = require("@prisma/client");
-const { getPublicStorageUrl } = require("../../../config/storageUrl");
-const prisma = new PrismaClient();
+const { discoverableVideos, withAccessibleVideo } = require("../../video/videoAccess");
+const { videoFields, videoCard } = require("../../video/videoPresentation");
+const prisma = require("../../../lib/prisma");
 
 const likeVideo = async (req, res) => {
   try {
     const userId = req.user.id;
     const { videoId } = req.params;
 
-    await prisma.like.upsert({
+    const result = await withAccessibleVideo(prisma, videoId, userId, tx => tx.like.upsert({
       where: {
         userId_videoId: {
           userId,
@@ -19,12 +19,13 @@ const likeVideo = async (req, res) => {
         userId,
         videoId,
       },
-    });
+    }));
+    if (!result) return res.status(404).json({ message: "Video not found" });
 
     return res.json({ message: "Video liked" });
 
   } catch (error) {
-    console.error("Like error:", error);
+    console.error("Like error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -34,17 +35,18 @@ const unlikeVideo = async (req, res) => {
     const userId = req.user.id;
     const { videoId } = req.params;
 
-    await prisma.like.deleteMany({
+    const result = await withAccessibleVideo(prisma, videoId, userId, tx => tx.like.deleteMany({
       where: {
         userId,
         videoId,
       },
-    });
+    }));
+    if (!result) return res.status(404).json({ message: "Video not found" });
 
     return res.json({ message: "Video unliked" });
 
   } catch (error) {
-    console.error("Unlike error:", error);
+    console.error("Unlike error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -52,38 +54,17 @@ const unlikeVideo = async (req, res) => {
 const likedvideos = async (req, res) => {
   try {
     const userId = req.user.id;
-    const processedBucket = process.env.S3_PROCESSED_BUCKET || "processed-videos";
 
     const likes = await prisma.like.findMany({
-      where: { userId },
+      where: { userId, video: discoverableVideos() },
       orderBy: { createdAt: "desc" },
       take: 50,
       include: {
-        video: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                username: true,
-                displayName: true,
-                avatarUrl: true,
-              },
-            },
-          },
-        },
+        video: { select: videoFields },
       },
     });
 
-    const filteredLikes = likes
-      .filter((l) => l.video?.status === "READY" && l.video?.visibility === "PUBLIC")
-      .map((l) => ({
-        ...l,
-        video: {
-          ...l.video,
-          thumbnailUrl: getPublicStorageUrl(processedBucket, l.video.thumbnailUrl),
-          views: Number(l.video.views),
-        },
-      }));
+    const filteredLikes = likes.map((like) => ({ ...like, video: videoCard(like.video) }));
 
     return res.json({
       success: true,
@@ -92,7 +73,7 @@ const likedvideos = async (req, res) => {
 
 
   } catch (error) {
-    console.error("Liked videos error:", error);
+    console.error("Liked videos error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };
@@ -130,7 +111,7 @@ const getVideoLikes = async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Get likes error:", error);
+    console.error("Get likes error:");
     return res.status(500).json({ message: "Internal server error" });
   }
 };

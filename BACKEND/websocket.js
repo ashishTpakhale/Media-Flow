@@ -1,5 +1,8 @@
 const { Server } = require("socket.io")
 const jwt = require("jsonwebtoken")
+const prisma = require("./lib/prisma")
+const Redis = require("ioredis");
+const { getRedisConnection, reportRedisError } = require("./config/redis");
 
 let io
 
@@ -8,6 +11,7 @@ const allowedOrigins = rawOrigins.split(",").map((o) => o.trim());
 
 const initializeWebSocket = (server) => {
   io = new Server(server, {
+    allowRequest: (req, callback) => callback(null, !req.headers.origin || allowedOrigins.includes("*") || allowedOrigins.includes(req.headers.origin)),
     cors: {
       origin: allowedOrigins.includes("*") ? "*" : allowedOrigins,
       credentials: true,
@@ -15,13 +19,15 @@ const initializeWebSocket = (server) => {
     },
   })
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token
     if (!token) return next(new Error("Authentication error"))
 
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET)
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] })
+      if (typeof decoded.id !== "string" || !Number.isFinite(decoded.exp) || !await prisma.user.findUnique({ where: { id: decoded.id }, select: { id: true } })) throw new Error()
       socket.userId = decoded.id
+      socket.expiresAt = decoded.exp * 1000
       next()
     } catch (err) {
       next(new Error("Authentication error"))
@@ -29,12 +35,9 @@ const initializeWebSocket = (server) => {
   })
 
   io.on("connection", (socket) => {
-    console.log(`User connected: ${socket.userId}`)
     socket.join(`user:${socket.userId}`)
-
-    socket.on("disconnect", () => {
-      console.log(`User disconnected: ${socket.userId}`)
-    })
+    const timer = setTimeout(() => socket.disconnect(true), Math.max(0, socket.expiresAt - Date.now()))
+    socket.on("disconnect", () => clearTimeout(timer))
   })
 
   return io
@@ -53,31 +56,20 @@ module.exports = {
   initializeWebSocket,
   emitToUser,
   emitVideoUpdate,
+  closeWebSocket: () => { subscriber.disconnect(); return new Promise(resolve => io ? io.close(resolve) : resolve()); },
+  websocketReady: () => subscriber.status === "ready",
 }
-// ADD FROM HERE ↓
-const Redis = require("ioredis");
-
-const subscriber = new Redis({
-  host: process.env.REDIS_HOST || "localhost",
-  port: parseInt(process.env.REDIS_PORT) || 6379,
-  ...(process.env.REDIS_PASSWORD ? { password: process.env.REDIS_PASSWORD } : {}),
-  ...(process.env.REDIS_TLS === "true" ? { tls: { rejectUnauthorized: false } } : {}),
-});
-
-
-// const subscriber = new Redis({
-//   host: process.env.REDIS_HOST || "localhost",
-//   port: parseInt(process.env.REDIS_PORT) || 6379,
-//   ...(process.env.REDIS_PASSWORD && { password: process.env.REDIS_PASSWORD }),
-//   ...(process.env.REDIS_TLS === "true" && { tls: {} }),
-// });
-
-subscriber.subscribe("video:updates", (err) => {
-  if (err) console.error("Redis subscribe error:", err);
-  else console.log("Subscribed to video:updates channel");
-});
+const subscriber = new Redis(getRedisConnection("subscriber"));
+subscriber.on("error", (error) => reportRedisError("subscriber", error));
+subscriber.subscribe("video:updates").catch((error) => reportRedisError("subscriber", error));
 
 subscriber.on("message", (channel, message) => {
-  const data = JSON.parse(message);
-  emitToUser(data.userId, "video:update", data);
+  try {
+    const data = JSON.parse(message);
+    if (typeof data?.userId === "string" && typeof data.videoId === "string") {
+      emitToUser(data.userId, "video:update", data);
+    }
+  } catch {
+    console.warn("[redis:subscriber] ignored invalid update");
+  }
 });

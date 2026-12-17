@@ -1,11 +1,12 @@
 import { API_BASE_URL } from "../../../config/config";
-import  { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import  { useCallback, useEffect, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 
 
 
 const ChannelPageview = () => {
   const { channelId } = useParams();
+  const navigate = useNavigate();
 
   const [channel, setChannel] = useState(null);
   const [videos, setVideos] = useState([]);
@@ -16,34 +17,31 @@ const ChannelPageview = () => {
   const [subscriberCount, setSubscriberCount] = useState(0);
   const [subLoading, setSubLoading] = useState(false);
 
-  useEffect(() => {
-    fetchChannel();
-    fetchSubscriptionStatus();
-  }, [channelId]);
-
-  const authHeaders = () => ({
+  const authHeaders = useCallback(() => ({
     Authorization: `Bearer ${localStorage.getItem("token")}`,
     "Content-Type": "application/json",
-  });
+  }), []);
 
   /* ---------------- FETCH CHANNEL ---------------- */
-  const fetchChannel = async () => {
+  const fetchChannel = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE_URL}/channel/${channelId}`);
+      if (!res.ok) throw new Error("Channel unavailable");
       const data = await res.json();
 
       setChannel(data.channel);
       setVideos(data.videos);
       setSubscriberCount(data.channel.subscriberCount || 0);
-    } catch (err) {
-      console.error(err);
+    } catch {
+      console.error("Request failed");
     } finally {
       setLoading(false);
     }
-  };
+  }, [channelId]);
 
   /* ---------------- SUBSCRIPTION STATUS ---------------- */
-  const fetchSubscriptionStatus = async () => {
+  const fetchSubscriptionStatus = useCallback(async () => {
+    if (!localStorage.getItem("token")) return;
     try {
       const res = await fetch(
         `${API_BASE_URL}/subscribe/check/${channelId}`,
@@ -51,13 +49,22 @@ const ChannelPageview = () => {
       );
       const data = await res.json();
       setIsSubscribed(data.subscribed);
-    } catch (err) {
-      console.error(err);
+    } catch {
+      console.error("Request failed");
     }
-  };
+  }, [channelId, authHeaders]);
+
+  useEffect(() => {
+    void fetchChannel();
+    void fetchSubscriptionStatus();
+  }, [fetchChannel, fetchSubscriptionStatus]);
 
   /* ---------------- SUBSCRIBE / UNSUBSCRIBE ---------------- */
   const handleSubscribe = async () => {
+    if (!localStorage.getItem("token")) {
+      navigate("/signin");
+      return;
+    }
     if (subLoading) return;
 
     setSubLoading(true);
@@ -70,12 +77,13 @@ const ChannelPageview = () => {
     );
 
     try {
-      await fetch(`${API_BASE_URL}/subscribe/${channelId}`, {
+      const response = await fetch(`${API_BASE_URL}/subscribe/${channelId}`, {
         method: prevSubscribed ? "DELETE" : "POST",
         headers: authHeaders(),
       });
-    } catch (err) {
-      console.error(err);
+      if (!response.ok) throw new Error("Subscription update failed");
+    } catch {
+      console.error("Request failed");
 
       // rollback on error
       setIsSubscribed(prevSubscribed);
