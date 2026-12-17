@@ -62,7 +62,7 @@ async function startApi(t, env) {
     const ready = await fetch(origin + "/health").catch(() => null);
     if (ready?.ok) {
       await ready.text();
-      return { origin, stop };
+      return { origin, stop, logs: () => logs };
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
@@ -176,7 +176,7 @@ async function fixtures(t, apiStorage, apiRedis, browserOrigin) {
   }
 
   return { db, addVideo, object, request, cache, owner, other, origin: api.origin, raw, processed, endpoint,
-    auth, trackUpload, s3, queue, redis, restart, apiEnv };
+    auth, trackUpload, s3, queue, redis, restart, apiEnv, apiLogs: () => api.logs() };
 }
 
 async function eventually(read) {
@@ -1352,4 +1352,163 @@ test("watch history uses deterministic cursors after removing the previous page 
   const last = JSON.parse((await f.request("/api/feed/history?limit=10&cursor=" + encodeURIComponent(second.nextCursor), f.owner)).body);
   assert.deepEqual(last.data.map(entry => entry.id), expected.slice(20).map(entry => entry.id));
   assert.equal(last.nextCursor, null);
+});
+
+test("authentication throttles normalized accounts across API instances and ignores spoofed forwarding headers", options, async t => {
+  const f = await fixtures(t);
+  const otherApi = await startApi(t, f.apiEnv);
+  const password = randomUUID();
+  const email = f.owner + "@example.invalid";
+  await f.db.user.update({ where: { id: f.owner }, data: { passwordHash: await require("bcrypt").hash(password, 10) } });
+  const login = async (origin, details, headers = {}) => {
+    const response = await fetch(origin + "/api/login", { ...json(details), headers: { "Content-Type": "application/json", ...headers } });
+    return { status: response.status, headers: response.headers, body: await response.json() };
+  };
+  const known = await login(f.origin, { email, password: "incorrect" });
+  const unknown = await login(otherApi.origin, { email: randomUUID() + "@example.invalid", password: "incorrect" });
+  assert.equal(known.status, 401);
+  assert.equal(unknown.status, 401);
+  assert.deepEqual(known.body, unknown.body);
+  const success = await login(otherApi.origin, { email: email.toUpperCase(), password });
+  assert.equal(success.status, 200);
+  assert.match(success.headers.get("cache-control"), /no-store/);
+  for (let i = 0; i < 8; i++) assert.equal((await login(i % 2 ? f.origin : otherApi.origin, { email, password: "incorrect" })).status, 401);
+  const blocked = await login(otherApi.origin, { email: email.toUpperCase(), password }, { "X-Forwarded-For": "198.51.100.21" });
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get("retry-after")) > 0);
+  const registration = { email, username: "duplicate-fixture", password };
+  for (let i = 0; i < 5; i++) assert.equal((await f.request("/api/register", null, json(registration))).status, 409);
+  const denied = await fetch(otherApi.origin + "/api/register", json(registration));
+  assert.equal(denied.status, 429);
+  await denied.text();
+});
+
+test("authentication fails closed when the distributed limiter is unavailable", options, async t => {
+  const f = await fixtures(t, undefined, "redis://127.0.0.1:1/12");
+  assert.equal((await f.request("/api/login", null, json({ email: f.owner + "@example.invalid", password: "incorrect" }))).status, 503);
+});
+
+test("view qualification remains monotonic and idempotent even after clearing history", options, async t => {
+  const f = await fixtures(t);
+  const video = await f.addVideo("PUBLIC", { duration: 100, views: 0 });
+  const url = "/api/videos/" + video.id + "/view";
+  const view = async watchDuration => {
+    const response = await f.request(url, f.other, json({ watchDuration }));
+    assert.equal(response.status, 200, response.body);
+    return JSON.parse(response.body);
+  };
+  assert.equal((await view(10)).viewCounted, false);
+  const concurrent = await Promise.all(Array.from({ length: 4 }, () => view(20)));
+  assert.equal(concurrent.filter(result => result.viewCounted).length, 1);
+  assert.equal((await view(5)).viewCounted, false);
+  await view(100);
+  await view(1);
+  const where = { userId_videoId: { userId: f.other, videoId: video.id } };
+  const history = await f.db.watchHistory.findUniqueOrThrow({ where });
+  assert.equal(history.watchDuration, 100);
+  assert.equal(history.completed, true);
+  assert.equal((await f.request("/api/feed/history", f.other, { method: "DELETE" })).status, 200);
+  assert.equal(await f.db.watchHistory.findUnique({ where }), null);
+  assert.equal((await view(30)).viewCounted, false);
+  assert.equal((await f.db.video.findUniqueOrThrow({ where: { id: video.id } })).views, 1);
+  assert.ok(await f.db.qualifiedView.findUnique({ where }));
+  assert.equal((await f.request(url, f.other, json({ watchDuration: -1 }))).status, 400);
+});
+
+test("subscriptions attribute only accessible channel videos and preserve original attribution", options, async t => {
+  const f = await fixtures(t);
+  const first = await f.addVideo("PUBLIC");
+  const second = await f.addVideo("UNLISTED");
+  const unrelated = await f.addVideo("PUBLIC", { userId: f.other });
+  const url = "/api/subscribe/" + f.owner;
+  assert.equal((await f.request(url, f.other, json({ videoId: unrelated.id }))).status, 404);
+  assert.equal((await f.request(url, f.other, json({ videoId: 123 }))).status, 400);
+  assert.equal((await f.request(url, f.other, json({ videoId: first.id }))).status, 200);
+  assert.equal((await f.request(url, f.other, json({ videoId: second.id }))).status, 200);
+  const where = { subscriberId_channelId: { subscriberId: f.other, channelId: f.owner } };
+  assert.equal((await f.db.subscription.findUniqueOrThrow({ where })).subscribedFromVideoId, first.id);
+  assert.ok(!JSON.parse((await f.request("/api/subscriptions", f.other)).body).data[0].subscribedFromVideoId);
+  assert.equal((await f.request("/api/videos/" + first.id, f.owner, { method: "DELETE" })).status, 200);
+  assert.equal((await f.db.subscription.findUniqueOrThrow({ where })).subscribedFromVideoId, null);
+});
+
+test("remote image imports reject untrusted URLs and public profile uploads reject malformed content", workerOptions, async t => {
+  const f = await fixtures(t);
+  let requests = 0;
+  const canary = http.createServer((req, res) => { requests++; res.end("unexpected"); });
+  canary.listen(0, "127.0.0.1");
+  await once(canary, "listening");
+  t.after(() => new Promise(resolve => canary.close(resolve)));
+  const remote = "http://127.0.0.1:" + canary.address().port + "/image";
+  const video = await f.addVideo("PRIVATE");
+  assert.equal((await f.request("/api/videos/upload/init", f.owner, json(uploadInfo(64, { thumbnailUrl: remote })))).status, 400);
+  assert.equal((await f.request("/api/videos/" + video.id, f.owner, json({ thumbnailUrl: remote }, "PUT"))).status, 400);
+  const image = (bytes, type) => {
+    const form = new FormData();
+    form.append("avatar", new Blob([bytes], { type }), "fixture.png");
+    return { method: "PUT", body: form };
+  };
+  assert.equal((await f.request("/api/update", f.owner, image("not an image", "text/html"))).status, 415);
+  const corrupt = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal((await f.request("/api/update", f.owner, image(corrupt, "image/png"))).status, 422);
+  assert.equal((await f.request("/api/update", f.owner, image(Buffer.alloc(5 * 1024 * 1024 + 1), "image/png"))).status, 413);
+  assert.equal(requests, 0);
+  assert.equal((await f.db.user.findUniqueOrThrow({ where: { id: f.owner } })).avatarUrl, null);
+  const { stdout: bytes } = await runMedia(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=s=160x90",
+    "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"], { encoding: "buffer" });
+  const thumbnail = new FormData();
+  thumbnail.append("thumbnail", new Blob([bytes], { type: "image/png" }), "thumbnail.png");
+  thumbnail.append("thumbnailUrl", remote);
+  assert.equal((await f.request("/api/thumbnail/" + video.id, f.owner, { method: "PUT", body: thumbnail })).status, 400);
+  assert.equal(requests, 0);
+  const completeProfile = image(bytes, "image/png");
+  completeProfile.body.append("displayName", "Fixture profile");
+  completeProfile.body.append("bio", "Fixture biography");
+  completeProfile.body.append("banner", new Blob([bytes], { type: "image/png" }), "banner.png");
+  const replacement = await f.request("/api/update", f.owner, completeProfile);
+  assert.equal(replacement.status, 200, replacement.body);
+  const user = JSON.parse(replacement.body).user;
+  assert.equal(user.displayName, "Fixture profile");
+  assert.equal(user.bio, "Fixture biography");
+  assert.ok(user.channelBanner);
+  const current = user.avatarUrl;
+  const publicImage = await fetch(current);
+  assert.equal(publicImage.status, 200);
+  assert.deepEqual(Buffer.from(await publicImage.arrayBuffer()), bytes);
+  assert.equal((await f.request("/api/update", f.owner, image(bytes, "image/png"))).status, 200);
+  const bucket = f.apiEnv.S3_USER_MEDIA_BUCKET;
+  const key = new URL(current).pathname.slice(bucket.length + 2);
+  await eventually(() => missingObject(f, bucket, key));
+  assert.equal((await f.request("/api/delete", f.owner, { method: "DELETE" })).status, 200);
+  assert.equal((await f.request("/api/aboutme", f.owner)).status, 401);
+});
+
+test("diagnostics and metrics redact request credentials and sensitive fields", options, async t => {
+  const f = await fixtures(t);
+  const marker = randomUUID();
+  const failed = await f.addVideo("PRIVATE", { status: "PROCESSING_FAILED", errorMessage: marker, errorCode: marker });
+  const ownerStatus = await f.request("/api/videos/" + failed.id + "/status", f.owner);
+  assert.equal(ownerStatus.status, 200);
+  assert.ok(!ownerStatus.body.includes(marker));
+  assert.ok(!("errorCode" in JSON.parse(ownerStatus.body).video));
+  const channel = JSON.parse((await f.request("/api/channel/" + f.owner)).body).channel;
+  assert.ok(!("email" in channel) && !("passwordHash" in channel));
+  const bad = await f.request("/api/login?secret=" + marker, null, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + marker },
+    body: '{"password":"' + marker,
+  });
+  assert.equal(bad.status, 400);
+  assert.ok(!bad.body.includes(marker));
+  await eventually(() => f.apiLogs().includes("request_failed"));
+  assert.ok(!f.apiLogs().includes(marker));
+  assert.equal((await f.request("/metrics")).status, 404);
+  const token = randomUUID();
+  const api = await startApi(t, { ...f.apiEnv, METRICS_TOKEN: token });
+  const forbidden = await fetch(api.origin + "/metrics");
+  assert.equal(forbidden.status, 401);
+  const authorized = await fetch(api.origin + "/metrics", { headers: { Authorization: "Bearer " + token } });
+  assert.equal(authorized.status, 200);
+  const metrics = await authorized.text();
+  assert.ok(!metrics.includes(token));
+  assert.ok(!metrics.includes(marker));
 });
