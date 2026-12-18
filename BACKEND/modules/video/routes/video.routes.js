@@ -8,6 +8,7 @@ const {
   getStreamUrl,
   getMediaObject,
 } = require("../controllers/video.controller");
+const { freeTierLimit } = require("../../auth/routes/authRateLimit");
 const { authMiddleware, optionalAuth } = require("../../../middleware/authMiddleware");
 const { noStore, requireVideoAccess } = require("../videoAccess");
 const { cancelVideo } = require("../controllers/videoCancel.controller");
@@ -45,17 +46,17 @@ router.use(likeRoutes);
 const { directUploadFile } = require("../controllers/directUpload.controller");
 
 // Upload endpoints
-router.post("/upload/init", authMiddleware, readUploadFields, createUpload);
-router.post("/upload/complete", authMiddleware, completeUpload);
+router.post("/upload/init", authMiddleware, freeTierLimit("upload"), readUploadFields, createUpload);
+router.post("/upload/complete", authMiddleware, freeTierLimit("transfer"), completeUpload);
 router.put("/upload/progress/:videoId", authMiddleware, updateUploadProgress);
-router.put("/upload/direct-file/:videoId", authMiddleware, directUploadFile);
+router.put("/upload/direct-file/:videoId", authMiddleware, freeTierLimit("transfer"), directUploadFile);
 
 router.post(["/upload/chunk-init", "/upload/chunk-url", "/upload/chunk-complete"], authMiddleware,
   (req, res) => res.status(410).json({ message: "Chunked uploads are disabled. Use single-file upload." }));
 
 // Video endpoints
 router.get("/stream/:id", optionalAuth, getStreamUrl);
-router.get("/media/:id/:file", optionalAuth, getMediaObject);
+router.get("/media/:id/:file", freeTierLimit("media"), optionalAuth, getMediaObject);
 router.get("/:id/status", authMiddleware, getOwnerVideoStatus);
 router.get("/:id", optionalAuth, getVideoById);
 
@@ -69,7 +70,7 @@ router.get("/:id/autoplay", authMiddleware, canView, getAutoplayNext);
 router.post("/:id/view", authMiddleware, canView, recordView);
 router.get("/:id/recommend", optionalAuth, canView, getWatchRecommendations);
 
-router.post("/:id/retry-processing", authMiddleware, retryProcessing);
+router.post("/:id/retry-processing", authMiddleware, freeTierLimit("retry"), retryProcessing);
 
 // ─── COMMENT ROUTES ────────────────────────────────────────────────────────────
 router.use(commentRoutes);

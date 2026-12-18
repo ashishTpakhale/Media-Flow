@@ -48,3 +48,25 @@ test("media verification bounds concurrent temporary work and releases reservati
   }
   assert.equal(await withUploadFile(() => "available"), "available");
 });
+
+test("free-tier mode caps media resources and upload sizes without reducing standard limits", () => {
+  const { mediaLimits } = require("../../config/runtime");
+  assert.equal(mediaLimits({}).maxDuration, 14400);
+  const limits = mediaLimits({ FREE_TIER_MODE: "true", WORKER_CONCURRENCY: "8", FFMPEG_THREADS: "16" });
+  assert.deepEqual(limits, {
+    concurrency: 1, threads: 1, maxDuration: 300,
+    outputBytes: 256 * 1024 ** 2, encodeTimeout: 600000, jobTimeout: 900000,
+  });
+  assert.throws(() => mediaLimits({ FREE_TIER_MODE: "invalid" }), /FREE_TIER_MODE/);
+  const previous = process.env.FREE_TIER_MODE;
+  try {
+    process.env.FREE_TIER_MODE = "true";
+    const size = 100 * 1024 ** 2;
+    const metadata = { title: "Demo", originalName: "video.mp4", fileSize: size };
+    assert.equal(uploadMetadata(metadata).bytes, size);
+    assert.throws(() => uploadMetadata({ ...metadata, fileSize: size + 1 }), { status: 413 });
+  } finally {
+    if (previous === undefined) delete process.env.FREE_TIER_MODE;
+    else process.env.FREE_TIER_MODE = previous;
+  }
+});

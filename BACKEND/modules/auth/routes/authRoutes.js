@@ -2,7 +2,7 @@ const express = require("express");
 const { registerUser, loginUser, updateUser, deleteUser, aboutme, getMyUploadedVideos, getChannelDetails } = require("../controller/authController");
 const { authMiddleware } = require("../../../middleware/authMiddleware");
 const { noStore } = require("../../video/videoAccess");
-const { authenticationLimit } = require("./authRateLimit");
+const { authenticationLimit, freeTierLimit } = require("./authRateLimit");
 const upload = require("../../../middleware/upload");
 
 
@@ -16,14 +16,15 @@ function readProfileFiles(req, res, next) {
 }
 
 // routes/authRoutes.js
-router.post("/register", noStore, authenticationLimit("register"), registerUser);
+router.post("/register", noStore, authenticationLimit("register"), freeTierLimit("register"), registerUser);
 router.get("/aboutme", noStore, authMiddleware, aboutme);
-router.post("/login", noStore, authenticationLimit("login"), loginUser);
+router.post("/login", noStore, authenticationLimit("login"), freeTierLimit("login"), loginUser);
 router.put(
   "/update",
   noStore,
   authMiddleware,
   authenticationLimit("profile"),
+  freeTierLimit("profile"),
   readProfileFiles,
   updateUser
 );

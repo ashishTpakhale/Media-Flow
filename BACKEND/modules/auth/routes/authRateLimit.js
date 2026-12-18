@@ -1,6 +1,7 @@
 const Redis = require("ioredis");
 const { createHmac } = require("node:crypto");
 const { ipKeyGenerator } = require("express-rate-limit");
+const { freeTierEnabled } = require("../../../config/freeTier");
 const { getRedisConnection, reportRedisError } = require("../../../config/redis");
 
 // Increment every applicable window atomically. The expiry is set only on its first hit.
@@ -60,4 +61,60 @@ function authenticationLimit(action) {
   };
 }
 
-module.exports = { authenticationLimit, limitsFor, authRedisReady: () => client?.status === "ready", closeAuthRedis: () => client?.disconnect() };
+const quotaScript = [
+  "local wait = 0",
+  "for i = 1, #KEYS do",
+  "  local count = tonumber(redis.call('GET', KEYS[i]) or '0')",
+  "  if count >= tonumber(ARGV[2*i-1]) then",
+  "    local ttl = redis.call('PTTL', KEYS[i])",
+  "    if ttl < 0 then return -1 end",
+  "    if math.max(1, ttl) > wait then wait = math.max(1, ttl) end",
+  "  end",
+  "end",
+  "if wait > 0 then return wait end",
+  "for i = 1, #KEYS do",
+  "  local count = redis.call('INCR', KEYS[i])",
+  "  if count == 1 then redis.call('PEXPIRE', KEYS[i], ARGV[2*i]) end",
+  "end",
+  "return 0",
+].join("\n");
+
+const DAY = 24 * 60 * MIN;
+const demoActions = {
+  register: [3, 20],
+  login: [60, 1000],
+  upload: [2, 10],
+  transfer: [8, 40],
+  retry: [2, 10],
+  profile: [3, 30],
+  thumbnail: [3, 30],
+  media: [1500, 6000],
+};
+
+function freeTierLimit(action) {
+  if (!freeTierEnabled()) return (req, res, next) => next();
+  const [perClient, global] = demoActions[action];
+  const redis = authRedis();
+  return async (req, res, next) => {
+    const ip = ipKeyGenerator(req.ip || req.socket.remoteAddress);
+    const clientIdentity = req.user?.id ? "user:" + req.user.id : "ip:" + ip;
+    const windows = [[key("demo-" + action + "-client", clientIdentity), perClient, DAY],
+      [key("demo-" + action + "-global", "all"), global, DAY]];
+    if (action === "media") windows.push([key("demo-media-minute", clientIdentity), 180, MIN]);
+    try {
+      const wait = Number(await redis.eval(quotaScript, windows.length,
+        ...windows.map(([name]) => name), ...windows.flatMap(([, limit, ms]) => [limit, ms])));
+      if (!Number.isFinite(wait) || wait < 0) throw new Error("Quota unavailable");
+      if (wait > 0) {
+        res.set("Retry-After", String(Math.max(1, Math.ceil(wait / 1000))));
+        return res.status(429).json({ message: "Demo usage limit reached. Try again later." });
+      }
+      next();
+    } catch (error) {
+      reportRedisError("demo-limit", error);
+      return res.status(503).json({ message: "Demo usage temporarily unavailable." });
+    }
+  };
+}
+
+module.exports = { authenticationLimit, freeTierLimit, limitsFor, authRedisReady: () => client?.status === "ready", closeAuthRedis: () => client?.disconnect() };

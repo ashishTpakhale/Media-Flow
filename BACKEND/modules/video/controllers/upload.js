@@ -10,6 +10,7 @@ const {
 } = require("../uploadPolicy");
 
 const { thumbnailInput, verifyImage } = require("../imagePolicy");
+const { freeTierEnabled, FREE_TIER_VIDEO_LIMIT, FREE_TIER_OWNER_VIDEO_LIMIT } = require("../../../config/freeTier");
 
 async function createUpload(req, res) {
   let storedThumbnail;
@@ -41,7 +42,15 @@ async function createUpload(req, res) {
       storedThumbnail = { Bucket: imageBucket, Key: key };
     }
 
+    const demo = freeTierEnabled();
     await prisma.$transaction(async tx => {
+      if (demo) {
+        const total = await tx.video.count();
+        const owned = await tx.video.count({ where: { userId: req.user.id } });
+        if (total >= FREE_TIER_VIDEO_LIMIT || owned >= FREE_TIER_OWNER_VIDEO_LIMIT) {
+          throw new UploadError(409, "Demo video capacity reached. Delete a video before uploading again.");
+        }
+      }
       if (candidate) {
         const reserved = await tx.processingJob.deleteMany({ where: { id: candidate.id, status: "PENDING", dispatchedAt: { gt: new Date() } } });
         if (!reserved.count) throw new Error("Thumbnail reservation expired");
@@ -55,7 +64,7 @@ async function createUpload(req, res) {
           chunkSize: BigInt(bytes), totalSize: BigInt(bytes), status: "IN_PROGRESS",
         } },
       } });
-    });
+    }, demo ? { isolationLevel: "Serializable" } : undefined);
     return res.json({ videoId, uploadUrl, s3Key: staging, uploadHeaders: { "Content-Type": mime } });
   } catch (error) {
     if (error instanceof UploadError) return res.status(error.status).json({ message: error.message });

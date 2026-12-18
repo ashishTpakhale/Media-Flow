@@ -23,3 +23,26 @@ PostgreSQL is the durable processing and deletion ledger. Queue reconciliation r
 Before release, record the deployed Git revision, migration checksums, infrastructure image digests and configuration version. Pause uploads and worker intake, drain in-flight work, run the committed prisma/preflight.sql against the target database and resolve any reported blockers before migration. Use pg_dump and pg_restore from the same major PostgreSQL version as the source and target server. Capture a PostgreSQL custom-format backup with pg_dump -Fc to encrypted protected storage, and record bucket versions or take a consistent object-storage backup. Preserve Redis persistence if available. Verify the backup by restoring to a separate disposable database using createdb and pg_restore --exit-on-error --no-owner --dbname=<disposable-db> <backup-file>. Restore raw, processed and profile objects to isolated buckets and verify references and playback against the restored environment.
 
 Apply forward migrations with npx prisma migrate deploy. Start API and worker using the intended configuration and check readiness, protected playback, upload and queue recovery before opening ingress. On failure stop ingress and workers, retain logs and database state, and assess whether the previous application version is compatible with the migrated schema. Roll back the application only when compatible. For incompatible migrations restore the coordinated database and object snapshot to a new environment, verify it, then switch traffic. A restore can discard writes after the backup, so obtain explicit authorization before any production restoration. Keep migration files immutable and use forward corrective migrations for recoverable defects.
+
+## Free-tier portfolio configuration
+
+Use a free-only cloud account with no paid subscription, upgrades or metered add-ons. Free-tier mode controls application usage and does not control provider invoices. Use persistent, fixed-capacity storage on the VM, with separate filesystems or quotas for media and processing scratch space. Qualify the selected S3-compatible storage implementation against the existing upload, checksum, conditional-write, playback and cleanup tests before exposing it.
+
+Set FREE_TIER_MODE=true in the API and worker environments to enable the small portfolio profile. Set VITE_FREE_TIER_MODE=true when building the frontend to show the matching upload limit. General API requests are limited to 600 per IP per 15 minutes and upload endpoint requests to 120 per IP per hour. Redis enforces additional 24-hour quotas shared by API processes.
+
+| Operation | Per account or IP | Entire application |
+| --- | ---: | ---: |
+| Registration attempts | 3 | 20 |
+| Login attempts | 60 | 1,000 |
+| New upload attempts | 2 | 10 |
+| Fallback transfer and completion attempts | 8 | 40 |
+| Manual processing retries | 2 | 10 |
+| Profile updates | 3 | 30 |
+| Thumbnail replacements | 3 | 30 |
+| Media requests | 1,500 per IP | 6,000 |
+
+Media requests also have a per-IP limit of 180 per minute. Existing authentication rate limits still apply. Excess requests return 429 with Retry-After. Quotas fail closed if Redis is unavailable.
+
+New videos are limited to 100 MiB. The database permits at most five video records per account and 30 across the application, including cancelled and failed records until deletion. The worker accepts at most five minutes of video, with one concurrent job, one FFmpeg thread, 256 MiB of generated output, a ten-minute encode deadline and a fifteen-minute overall processing deadline. Existing lower resource settings are respected. Upload verification is limited to two concurrent temporary jobs per API process.
+
+For a 200 GB free block-volume allowance, size persistent media storage around 40 GiB and processing scratch storage around 10 GiB, with separate space for the OS, database, Redis and backups. Verify the actual provider allocation and enforce these filesystem capacities before launch. Restrict public ingress to HTTPS, limit simultaneous connections, disable request-body logging and monitor storage, traffic and resource consumption. Preserve cleanup obligations when capacity is reached. A full media filesystem should reject further writes while leaving the OS and database operational. The deployment owner must verify the provider account remains free-only.

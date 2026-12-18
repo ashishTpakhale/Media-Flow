@@ -1,5 +1,6 @@
 require("dotenv").config();
 const { validateRuntime, integer } = require("./config/runtime");
+const { freeTierEnabled } = require("./config/freeTier");
 validateRuntime("api");
 
 const express = require("express");
@@ -47,13 +48,13 @@ server.headersTimeout = integer("HTTP_HEADERS_TIMEOUT_MS", 60000, 1000, 300000);
 // ── Rate limiting ─────────────────────────────────────
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10000,
+  max: freeTierEnabled() ? 600 : 10000,
   message: { error: "Too many requests" },
 });
 
 const uploadLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: 1000,
+  max: freeTierEnabled() ? 120 : 1000,
   message: { error: "Upload limit reached" },
 });
 

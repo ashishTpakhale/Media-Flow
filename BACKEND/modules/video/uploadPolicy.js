@@ -8,6 +8,8 @@ const { pipeline } = require("node:stream/promises");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 
+const { freeTierEnabled, FREE_TIER_UPLOAD_BYTES } = require("../../config/freeTier");
+
 const run = promisify(execFile);
 const MAX_UPLOAD_BYTES = 5 * 1024 ** 3;
 const MAX_THUMBNAIL_BYTES = 5 * 1024 ** 2;
@@ -39,7 +41,9 @@ function fileSize(value) {
   const bytes = typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value))
     ? Number(value) : NaN;
   if (!Number.isSafeInteger(bytes) || bytes < 1) throw new UploadError(400, "File size must be a positive whole number");
-  if (bytes > MAX_UPLOAD_BYTES) throw new UploadError(413, "Video exceeds the 5 GiB upload limit");
+  if (bytes > (freeTierEnabled() ? FREE_TIER_UPLOAD_BYTES : MAX_UPLOAD_BYTES)) {
+    throw new UploadError(413, freeTierEnabled() ? "Video exceeds the 100 MiB demo upload limit" : "Video exceeds the 5 GiB upload limit");
+  }
   return bytes;
 }
 
@@ -102,7 +106,7 @@ function uploadPlan(video) {
 
 let activeUploads = 0;
 async function withUploadFile(handler) {
-  if (activeUploads >= 4) throw new UploadError(503, "Media verification is busy. Try again.");
+  if (activeUploads >= (freeTierEnabled() ? 2 : 4)) throw new UploadError(503, "Media verification is busy. Try again.");
   activeUploads++;
   let directory;
   try { directory = await mkdtemp(path.join(os.tmpdir(), "mediaflow-upload-")); } catch (error) { activeUploads--; throw error; }

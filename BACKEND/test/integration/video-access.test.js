@@ -1590,3 +1590,81 @@ test("a new registration can authenticate and revoke its session by deleting the
   assert.equal((await f.request("/api/delete", null, { method: "DELETE", headers })).status, 200);
   assert.equal((await f.request("/api/aboutme", null, { headers })).status, 401);
 });
+
+test("demo limits persist across API replicas, reject oversized uploads and protect capacity", options, async t => {
+  const f = await fixtures(t);
+  const env = { ...f.apiEnv, FREE_TIER_MODE: "true" };
+  const first = await startApi(t, env);
+  const second = await startApi(t, env);
+  await eventually(async () => (await fetch(first.origin + "/ready")).status === 200);
+  await eventually(async () => (await fetch(second.origin + "/ready")).status === 200);
+
+  async function init(origin, owner, size) {
+    const response = await fetch(origin + "/api/videos/upload/init", {
+      ...json({ title: "Demo fixture", originalName: "video.mp4", fileSize: size }),
+      headers: { "Content-Type": "application/json", Authorization: f.auth(owner) },
+    });
+    const result = await response.json();
+    if (response.ok) await f.trackUpload(result.videoId);
+    return response;
+  }
+
+  assert.equal((await init(first.origin, f.owner, 100 * 1024 ** 2 + 1)).status, 413);
+  assert.equal((await init(second.origin, f.owner, 1024)).status, 200);
+  const rejected = await init(first.origin, f.owner, 1024);
+  assert.equal(rejected.status, 429);
+  assert.ok(Number(rejected.headers.get("Retry-After")) > 0);
+
+  const { createHmac } = require("node:crypto");
+  const globalKey = action => "mediaflow:auth:demo-" + action + "-global:" +
+    createHmac("sha256", env.JWT_SECRET).update("all").digest("hex");
+  assert.equal(await f.redis.get(globalKey("upload")), "2");
+  await f.redis.set(globalKey("upload"), "10", "PX", 60_000);
+  assert.equal((await init(second.origin, f.other, 1024)).status, 429);
+  await f.redis.set(globalKey("upload"), "2", "PX", 60_000);
+  await f.redis.set(globalKey("media"), "6000", "PX", 60_000);
+  assert.equal((await fetch(first.origin + "/api/videos/media/unused/thumbnail")).status, 429);
+
+  for (let i = 0; i < 5; i++) await f.addVideo("PRIVATE", { userId: f.other });
+  assert.equal((await init(second.origin, f.other, 1024)).status, 409);
+});
+
+test("demo catalogue capacity is concurrency safe across API replicas", options, async t => {
+  const f = await fixtures(t);
+  const env = { ...f.apiEnv, FREE_TIER_MODE: "true" };
+  const first = await startApi(t, env);
+  const second = await startApi(t, env);
+  await eventually(async () => (await fetch(first.origin + "/ready")).status === 200);
+  await eventually(async () => (await fetch(second.origin + "/ready")).status === 200);
+  // Seed a historical catalogue with one remaining slot.
+  for (let i = 0; i < 29; i++) await f.addVideo("PRIVATE");
+  async function init(origin) {
+    const response = await fetch(origin + "/api/videos/upload/init", {
+      ...json({ title: "Capacity fixture", originalName: "video.mp4", fileSize: 1024 }),
+      headers: { "Content-Type": "application/json", Authorization: f.auth(f.other) },
+    });
+    const result = await response.json();
+    if (response.ok) await f.trackUpload(result.videoId);
+    return response.status;
+  }
+  const outcomes = await Promise.all([init(first.origin), init(second.origin)]);
+  assert.equal(outcomes.filter(status => status === 200).length, 1);
+  assert.ok(outcomes.some(status => status === 409 || status === 503));
+  assert.equal(await f.db.video.count({ where: { userId: f.other } }), 1);
+});
+
+test("demo worker transcodes a short video and preserves protected playback", workerOptions, async t => {
+  const f = await fixtures(t);
+  await startWorker(t, { ...f.apiEnv, FREE_TIER_MODE: "true" });
+  const videoId = await submitMedia(f, "PRIVATE", true);
+  const video = await eventually(async () => {
+    const row = await f.db.video.findUniqueOrThrow({ where: { id: videoId } });
+    assert.equal(row.errorMessage, null, row.processingStage);
+    return row.status === "READY" && row;
+  });
+  assert.equal(video.visibility, "PRIVATE");
+  const base = "/api/videos/media/" + videoId + "/";
+  assert.equal((await f.request(base + "master.m3u8")).status, 404);
+  await runMedia(ffmpeg, ["-v", "error", "-xerror", "-headers", "Authorization: " + f.auth(f.owner) + "\r\n",
+    "-i", f.origin + base + "master.m3u8", "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"], { timeout: 15000 });
+});

@@ -1,4 +1,5 @@
 const { getRedisConnection } = require("./redis");
+const { freeTierEnabled, FREE_TIER_MEDIA_LIMITS } = require("./freeTier");
 
 function integer(name, fallback, min, max, env = process.env) {
   const value = env[name] || String(fallback);
@@ -18,6 +19,7 @@ function url(name, protocols, env, optional = false) {
 }
 
 function validateRuntime(role, env = process.env) {
+  freeTierEnabled(env);
   url("DATABASE_URL", ["postgres:", "postgresql:"], env);
   url("S3_ENDPOINT", ["http:", "https:"], env);
   for (const name of ["S3_REGION", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_RAW_BUCKET", "S3_PROCESSED_BUCKET"]) {
@@ -51,7 +53,7 @@ function validateRuntime(role, env = process.env) {
 }
 
 function mediaLimits(env = process.env) {
-  return {
+  const limits = {
     concurrency: integer("WORKER_CONCURRENCY", 1, 1, 8, env),
     threads: integer("FFMPEG_THREADS", 2, 1, 16, env),
     maxDuration: integer("MAX_VIDEO_DURATION_SECONDS", 14400, 1, 14400, env),
@@ -59,6 +61,10 @@ function mediaLimits(env = process.env) {
     encodeTimeout: integer("FFMPEG_TIMEOUT_MS", 7200000, 1000, 10800000, env),
     jobTimeout: integer("PROCESSING_TIMEOUT_MS", 10800000, 1000, 14400000, env),
   };
+  if (freeTierEnabled(env)) {
+    for (const [name, maximum] of Object.entries(FREE_TIER_MEDIA_LIMITS)) limits[name] = Math.min(limits[name], maximum);
+  }
+  return limits;
 }
 
 module.exports = { integer, validateRuntime, mediaLimits };

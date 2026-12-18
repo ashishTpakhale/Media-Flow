@@ -8,6 +8,9 @@ import { processingSnapshot, nextPollDelay } from "./processingStatus"
 import { API_BASE_URL } from "../../../config/config"
 
 const BASE_URL = `${API_BASE_URL}/videos`
+const demoMode = import.meta.env.VITE_FREE_TIER_MODE === "true"
+const uploadLimit = demoMode ? 100 * 1024 ** 2 : 5 * 1024 ** 3
+const uploadLimitLabel = demoMode ? "100 MiB" : "5 GiB"
 
 const VideoUpload = () => {
   const navigate = useNavigate()
@@ -149,8 +152,8 @@ const VideoUpload = () => {
       setStatus("Choose an MP4, MOV, WebM, MKV or AVI video")
       return
     }
-    if (!file.size || file.size > 5 * 1024 ** 3) {
-      setStatus("Choose a nonempty video up to 5 GiB")
+    if (!file.size || file.size > uploadLimit) {
+      setStatus("Choose a nonempty video up to " + uploadLimitLabel)
       return
     }
     setVideo(file)
@@ -504,7 +507,7 @@ const VideoUpload = () => {
                     Click to select video
                   </p>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-                    MP4, MOV, AVI • Max 5GB
+                    MP4, MOV, AVI • Max {uploadLimitLabel}
                   </p>
                 </div>
               )}
