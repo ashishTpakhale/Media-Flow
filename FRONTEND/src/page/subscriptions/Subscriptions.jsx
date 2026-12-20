@@ -1,3 +1,4 @@
+import VideoCard from "../home/VideoCard"
 import { useEffect, useState } from "react"
 import axios from "axios"
 import { Link } from "react-router-dom"
@@ -56,28 +57,17 @@ const Subscriptions = () => {
     }
   }
 
-  if (loading) {
-    return (
-      <div className="pt-20 text-center text-gray-500">
-        Loading subscriptions...
-      </div>
-    )
-  }
-
-  if (channels.length === 0) {
-    return (
-      <div className="pt-20 text-center text-gray-500">
-        You haven't subscribed to any channels yet.
-      </div>
-    )
-  }
-
   return (
-    <div className="text-black dark:text-white">
-
-      {/* Channel strip */}
-      <div className="mb-6">
-        <h2 className="text-xl font-semibold mb-3">Subscriptions</h2>
+    <div className="mf-workspace">
+      <header className="mf-page-heading"><h1>Subscriptions</h1><p>Videos from channels you follow.</p></header>
+      {loading ? <p className="mf-empty" role="status">Loading subscriptions…</p> : channels.length === 0 ? (
+        <div className="mf-empty">
+          <h2>No subscriptions yet</h2>
+          <p>Follow a channel to see its uploads here.</p>
+          <Link className="mf-button mt-4" to="/">Discover videos</Link>
+        </div>
+      ) : <>
+      <section className="mb-8" aria-label="Subscribed channels">
         <div
           className="flex items-center gap-4 overflow-x-auto pb-2"
           style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
@@ -143,37 +133,17 @@ const Subscriptions = () => {
             </Dialog>
           )}
         </div>
-      </div>
+      </section>
 
-      {/* Video feed */}
+      <div className="mf-section-heading"><h2>Latest videos</h2></div>
       {videos.length === 0 ? (
         <p className="text-gray-500 text-sm">No videos from subscribed channels yet.</p>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-          {videos.map(video => (
-            <Link key={video.id} to={`/videos/${video.id}`} className="group">
-              <div className="space-y-2">
-                <div className="w-full aspect-video overflow-hidden rounded-xl bg-gray-200 dark:bg-zinc-800">
-                  <img
-                    src={video.thumbnailUrl || "https://via.placeholder.com/320"}
-                    alt={video.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                  />
-                </div>
-                <h3 className="font-semibold text-sm line-clamp-2 group-hover:text-blue-500 transition-colors">
-                  {video.title}
-                </h3>
-                <p className="text-xs text-gray-500 dark:text-zinc-400">
-                  {video.user?.displayName || video.user?.username}
-                </p>
-                <p className="text-xs text-gray-500 dark:text-zinc-400">
-                  {video.views} views
-                </p>
-              </div>
-            </Link>
-          ))}
+        <div className="mf-grid">
+          {videos.map(video => <VideoCard key={video.id} video={video} />)}
         </div>
       )}
+      </>}
 
     </div>
   )

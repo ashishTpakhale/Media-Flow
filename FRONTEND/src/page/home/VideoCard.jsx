@@ -1,48 +1,42 @@
-import { Card, CardContent } from "@/components/ui/card"
-import { useNavigate } from "react-router-dom"
+import { ArrowUpRight, Film, Play } from "lucide-react"
+import { Link } from "react-router-dom"
+import VideoThumbnail from "@/components/VideoThumbnail"
+import { formatDate, formatDuration, formatNumber } from "../yourchannel/formatters"
 
-const VideoCard = ({ video }) => {
-  const navigate = useNavigate()
+export default function VideoCard({ video, featured = false }) {
+  const watchPath = `/videos/${video.id || video._id}`
+  const creator = video.user || video.channel
+  const creatorName = creator?.displayName || creator?.username || creator?.name
+  const views = video.views ?? 0
 
   return (
-    <Card
-      onClick={() => navigate(`/videos/${video.id || video._id}`)}
-      className="border-none shadow-none cursor-pointer"
-    >
-      <CardContent className="p-0 space-y-2">
-        {/* Thumbnail */}
-        <div className="relative aspect-video rounded-xl overflow-hidden bg-muted">
-          <img
-            src={video.thumbnailUrl}
-            alt={video.title}
-            className="object-cover w-full h-full"
-          />
-          <span className="absolute bottom-1 right-1 bg-black/80 text-white text-xs px-1.5 py-0.5 rounded">
-            {video.duration}
-          </span>
+    <article className={featured ? "mf-feature" : "mf-video"}>
+      <Link className="mf-video-image" to={watchPath} aria-label={`Watch ${video.title}`}>
+        <Film className="mf-video-placeholder" size={40} aria-hidden="true" />
+        {video.thumbnailUrl && <VideoThumbnail src={video.thumbnailUrl} fallback={null} alt=""
+          loading={featured ? "eager" : "lazy"} decoding="async" />}
+        {video.duration > 0 && <span className="mf-duration">{formatDuration(video.duration)}</span>}
+        <span className="mf-video-play" aria-hidden="true"><Play size={19} fill="currentColor" /></span>
+      </Link>
+      <div className="mf-video-info">
+        {featured && <p className="mf-overline mf-lead-label">Latest upload</p>}
+        {featured ? (
+          <h2><Link to={watchPath}>{video.title}</Link></h2>
+        ) : (
+          <h3><Link to={watchPath}>{video.title}</Link></h3>
+        )}
+        <div className="mf-video-details">
+          {creatorName && (creator?.id ? <Link to={`/channel/${creator.id}`}>{creatorName}</Link> : <span>{creatorName}</span>)}
+          <span>{formatNumber(views)} {views === 1 ? "view" : "views"}</span>
+          {video.createdAt && <span>{formatDate(video.createdAt)}</span>}
         </div>
-
-        {/* Meta */}
-        <div className="flex gap-3">
-          <img
-            src={video.channel?.avatarUrl}
-            alt={video.channel?.name}
-            className="h-9 w-9 rounded-full"
-          />
-
-          <div className="text-sm">
-            <p className="font-semibold line-clamp-2">{video.title}</p>
-            <p className="text-muted-foreground text-xs">
-              {video.channel?.name}
-            </p>
-            <p className="text-muted-foreground text-xs">
-              {video.views} views
-            </p>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+        {featured && video.description && <p className="mf-feature-description line-clamp-2">{video.description}</p>}
+        {featured && (
+          <Link className="mf-button mf-button-primary" to={watchPath}>
+            <Play size={15} fill="currentColor" aria-hidden="true" /> Watch video <ArrowUpRight size={16} aria-hidden="true" />
+          </Link>
+        )}
+      </div>
+    </article>
   )
 }
-
-export default VideoCard

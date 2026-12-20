@@ -10,10 +10,11 @@ const MAX_HISTORY_ITEMS = 10
  */
 export const getSearchHistory = () => {
   try {
-    const history = localStorage.getItem(SEARCH_HISTORY_KEY)
-    return history ? JSON.parse(history) : []
+    const history = JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) || "[]")
+    return Array.isArray(history)
+      ? history.filter(item => typeof item?.query === "string" && item.query.trim())
+      : []
   } catch {
-    console.error("Failed to load search history:")
     return []
   }
 }
@@ -24,19 +25,20 @@ export const getSearchHistory = () => {
  * @param {string} thumbnailUrl - Optional thumbnail URL
  */
 export const addSearchToHistory = (query, thumbnailUrl = null) => {
-  if (!query.trim()) return
+  const term = query.trim()
+  if (!term) return getSearchHistory()
 
   try {
     const history = getSearchHistory()
     
     // Remove duplicate if exists
     const filtered = history.filter(item => 
-      item.query.toLowerCase() !== query.toLowerCase()
+      item.query.toLowerCase() !== term.toLowerCase()
     )
 
     // Add new search at the beginning
     const newItem = {
-      query: query.trim(),
+      query: term,
       timestamp: new Date().toISOString(),
       thumbnailUrl
     }

@@ -1,3 +1,5 @@
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
+import VideoCard from "../home/VideoCard"
 import { API_BASE_URL } from "../../../config/config";
 import  { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -104,7 +106,7 @@ const ChannelPageview = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <div className="mf-empty" role="status">
         Loading channel...
       </div>
     );
@@ -112,132 +114,58 @@ const ChannelPageview = () => {
 
   if (!channel) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <div className="mf-empty" role="status">
         Channel not found
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen">
-      {/* BANNER */}
-      <div className="w-full h-48 bg-gray-800 overflow-hidden">
-        {channel.banner && (
-          <img
-            src={channel.banner}
-            alt="banner"
-            className="w-full h-full object-cover"
-          />
-        )}
+    <div className="mf-workspace">
+      <div className="mf-channel-banner" aria-hidden="true">
+        {channel.banner && <img src={channel.banner} alt="" />}
       </div>
-
-      {/* CHANNEL HEADER */}
-      <div className="max-w-6xl mx-auto px-6 py-6 flex justify-between items-center">
-        <div className="flex gap-6 items-center">
-          <img
-            src={channel.avatar || "/avatar.png"}
-            alt="avatar"
-            className="w-24 h-24 rounded-full object-cover border border-gray-700"
-          />
-
-          <div>
-            <h1 className="text-2xl font-bold">{channel.name}</h1>
-            <p className="text-gray-400 text-sm">
-              {formatNumber(subscriberCount)} subscribers •{" "}
-              {formatNumber(channel.totalViews)} views
-            </p>
-            <p className="text-gray-500 text-sm mt-1">
-              Joined {new Date(channel.joinedAt).toDateString()}
-            </p>
-          </div>
+      <header className="mf-channel-header">
+        <Avatar className="size-16 sm:size-22">
+          <AvatarImage src={channel.avatar} />
+          <AvatarFallback>{channel.name?.[0]?.toUpperCase() || "C"}</AvatarFallback>
+        </Avatar>
+        <div>
+          <h1 className="mf-workspace-title">{channel.name}</h1>
+          <p>{formatNumber(subscriberCount)} subscribers · {formatNumber(channel.totalViews)} views</p>
         </div>
-
-        {/* SUBSCRIBE BUTTON */}
-        <button
-          onClick={handleSubscribe}
-          disabled={subLoading}
-          className={`px-6 py-2 rounded-full font-semibold transition ${
-            isSubscribed
-              ? "bg-gray-700 hover:bg-gray-600"
-              : "bg-red-600 hover:bg-red-700 text-white"
-          }`}
-        >
-          {subLoading ? "..." : isSubscribed ? "Subscribed" : "Subscribe"}
+        <button type="button" className={`mf-button ${isSubscribed ? "" : "mf-button-primary"}`}
+          onClick={handleSubscribe} disabled={subLoading} aria-pressed={isSubscribed}>
+          {subLoading ? "Updating…" : isSubscribed ? "Subscribed" : "Subscribe"}
         </button>
+      </header>
+      <div className="mf-tabs" role="group" aria-label="Channel sections">
+        {["home", "videos", "about"].map(tab => (
+          <button key={tab} type="button" onClick={() => setActiveTab(tab)} aria-pressed={activeTab === tab}>
+            {tab}
+          </button>
+        ))}
       </div>
-
-      {/* TABS */}
-      <div className="border-b border-gray-800">
-        <div className="max-w-6xl mx-auto flex gap-8 px-6">
-          {["home", "videos", "about"].map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`py-3 capitalize ${
-                activeTab === tab
-                  ? "border-b-2 border-white"
-                  : "text-gray-400 hover:text-white"
-              }`}
-            >
-              {tab}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* CONTENT */}
-      <div className="max-w-6xl mx-auto px-6 py-6">
-        {activeTab === "home" && (
-          <>
-            <h2 className="text-xl font-semibold mb-4">Latest Videos</h2>
-            <VideoGrid videos={videos.slice(0, 6)} />
-          </>
-        )}
-
-        {activeTab === "videos" && (
-          <>
-            <h2 className="text-xl font-semibold mb-4">All Videos</h2>
-            <VideoGrid videos={videos} />
-          </>
-        )}
-
-        {activeTab === "about" && (
-          <div className="max-w-2xl space-y-4 text-gray-300">
-            <p>{channel.bio || "No description provided."}</p>
-            <p>Joined on {new Date(channel.joinedAt).toDateString()}</p>
-            <p>{formatNumber(channel.totalVideos)} videos uploaded</p>
-            <p>{formatNumber(channel.totalViews)} total views</p>
-          </div>
-        )}
-      </div>
+      {activeTab === "about" ? (
+        <section className="mf-channel-about">
+          <h2>About this channel</h2>
+          <p>{channel.bio || "No description provided."}</p>
+          <p>Joined on {new Date(channel.joinedAt).toDateString()}</p>
+          <p>{formatNumber(channel.totalVideos)} videos uploaded</p>
+          <p>{formatNumber(channel.totalViews)} total views</p>
+        </section>
+      ) : (
+        <section className="mf-recent">
+          <div className="mf-section-heading"><h2>{activeTab === "home" ? "Latest videos" : "All videos"}</h2></div>
+          {videos.length ? (
+            <div className="mf-grid">
+              {(activeTab === "home" ? videos.slice(0, 6) : videos).map(video => <VideoCard key={video.id} video={video} />)}
+            </div>
+          ) : <p className="mf-empty">No public videos yet.</p>}
+        </section>
+      )}
     </div>
-  );
-};
+  )
+}
 
-const VideoGrid = ({ videos }) => {
-  return (
-    <div className="grid md:grid-cols-3 sm:grid-cols-2 grid-cols-1 gap-6">
-      {videos.map((video) => (
-        <div key={video.id} className="cursor-pointer">
-          <div className="aspect-video bg-gray-800 rounded-lg overflow-hidden">
-            <img
-              src={video.thumbnailUrl}
-              alt={video.title}
-              className="w-full h-full object-cover hover:scale-105 transition"
-            />
-          </div>
-
-          <div className="mt-2">
-            <h3 className="font-medium line-clamp-2">{video.title}</h3>
-            <p className="text-sm text-gray-400">
-              {video.views} views •{" "}
-              {new Date(video.createdAt).toLocaleDateString()}
-            </p>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-};
-
-export default ChannelPageview;
+export default ChannelPageview

@@ -117,11 +117,6 @@ export const useVideoActions = (
     }
   }
 
-  const handleShare = () => {
-    navigator.clipboard.writeText(window.location.href)
-    alert("Link copied to clipboard!")
-  }
-
   const handleSubscribe = async () => {
     if (!token) { signIn(); return }
     if (!channelId) return
@@ -161,7 +156,6 @@ export const useVideoActions = (
   return {
     handleLike,
     handleDislike,
-    handleShare,
     handleSubscribe,
   }
 }

@@ -87,7 +87,7 @@ const VideoRow = ({ video, handleEditClick, onRefresh }) => {
         {/* 1. Thumbnail (Full width on mobile, fixed on desktop) */}
         <div className="relative w-full sm:w-40 aspect-video rounded-lg overflow-hidden bg-zinc-800 shrink-0">
           <VideoThumbnail
-            src={video.thumbnailUrl || "/placeholder.jpg"}
+            src={video.thumbnailUrl}
             alt={video.title}
             className="w-full h-full object-cover"
           />

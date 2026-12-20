@@ -1,3 +1,4 @@
+import VideoThumbnail from "@/components/VideoThumbnail"
 import { useEffect, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import axios from "axios"
@@ -49,18 +50,12 @@ const LikedVideos = () => {
   }
 
   return (
-    <div className="text-black dark:text-white">
+    <div className="mf-workspace">
 
-      {/* Header */}
-      <div className="flex items-center gap-3 mb-6">
-        <ThumbsUp className="w-6 h-6 text-zinc-500" />
-        <div>
-          <h1 className="text-2xl font-bold">Liked Videos</h1>
-          <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            {loading ? "Loading..." : `${videos.length} video${videos.length !== 1 ? "s" : ""}`}
-          </p>
-        </div>
-      </div>
+      <header className="mf-page-heading">
+        <h1>Liked videos</h1>
+        <p>{loading ? "Loading…" : `${videos.length} ${videos.length === 1 ? "video" : "videos"}`}</p>
+      </header>
 
       {/* Loading */}
       {loading ? (
@@ -76,8 +71,8 @@ const LikedVideos = () => {
           ))}
         </div>
       ) : videos.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-24 text-center">
-          <ThumbsUp className="w-16 h-16 text-zinc-300 dark:text-zinc-700 mb-4" />
+        <div className="mf-empty">
+          <ThumbsUp className="mx-auto mb-3 size-8" aria-hidden="true" />
           <h3 className="text-lg font-semibold text-zinc-600 dark:text-zinc-400 mb-1">No liked videos</h3>
           <p className="text-sm text-zinc-400 dark:text-zinc-500">Videos you like will appear here</p>
           <Button className="mt-6" onClick={() => navigate("/")}>Browse videos</Button>
@@ -87,32 +82,22 @@ const LikedVideos = () => {
           {videos.map(({ video }) => (
             <div
               key={video.id}
-              className="flex gap-3 p-3 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors group"
+              className="mf-library-row group"
             >
               {/* Thumbnail */}
-              <div
-                className="relative flex-shrink-0 cursor-pointer"
-                onClick={() => navigate(`/videos/${video.id}`)}
-              >
-                <img
-                  src={video.thumbnailUrl || "https://via.placeholder.com/168x94"}
-                  alt={video.title}
-                  className="w-40 h-[90px] sm:w-44 sm:h-[99px] object-cover rounded-xl"
-                />
+              <Link className="mf-library-image" to={`/videos/${video.id}`} aria-label={`Watch ${video.title}`}>
+                  <VideoThumbnail src={video.thumbnailUrl} alt="" loading="lazy" />
                 {video.duration && (
                   <span className="absolute bottom-1.5 right-1.5 bg-black/80 text-white text-[10px] px-1.5 py-0.5 rounded font-medium">
                     {formatDuration(video.duration)}
                   </span>
                 )}
-              </div>
+              </Link>
 
               {/* Info */}
               <div className="flex-1 min-w-0 py-1">
-                <h3
-                  onClick={() => navigate(`/videos/${video.id}`)}
-                  className="font-semibold text-sm leading-snug line-clamp-2 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer transition-colors"
-                >
-                  {video.title}
+                <h3 className="font-semibold leading-snug line-clamp-2">
+                    <Link to={`/videos/${video.id}`} className="hover:underline">{video.title}</Link>
                 </h3>
                 <Link
                   to={`/channel/${video.user?.id}`}
@@ -130,7 +115,7 @@ const LikedVideos = () => {
               {/* Remove */}
               <button
                 onClick={() => removeLike(video.id)}
-                className="opacity-0 group-hover:opacity-100 transition-opacity text-zinc-400 hover:text-red-500 px-2 flex-shrink-0 self-start mt-1"
+                className="mf-icon text-muted-foreground hover:text-destructive self-start shrink-0"
                 title="Remove from liked videos"
               >
                 <X className="w-4 h-4" />

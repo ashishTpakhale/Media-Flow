@@ -1,3 +1,5 @@
+import Brand from "@/components/Brand"
+import { Link } from "react-router-dom"
 import { Info, Settings } from "lucide-react"
 import { formatNumber } from "./formatters"
 
@@ -8,11 +10,15 @@ const Header = ({
   handleSettingsClick
 }) => {
   return (
-    <header className="sticky top-0 z-50 backdrop-blur-xl bg-black/80 border-b border-zinc-800">
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
+    <header className="mf-studio-header">
+      <div className="mf-studio-bar">
 
+        <Brand />
+        <Link className="mf-button mf-button-primary" to="/upload">Upload video</Link>
+      </div>
+      <div className="mf-studio-profile">
         {/* Left: Profile Info */}
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
           <div className="w-12 h-12 rounded-full border border-zinc-700 bg-black overflow-hidden flex items-center justify-center font-semibold text-lg text-white shrink-0">
             {aboutData?.data?.avatarUrl ? (
               <img
@@ -26,7 +32,7 @@ const Header = ({
           </div>
 
           <div className="leading-tight min-w-0">
-            <h1 className="text-lg font-semibold text-white truncate">
+            <h1 className="mf-workspace-title">
               {aboutData?.data?.displayName || "Your Channel"}
             </h1>
             <p className="text-sm text-zinc-400">
@@ -41,7 +47,7 @@ const Header = ({
           {/* About Button */}
           <button
             onClick={handleAboutClick}
-            className="flex items-center gap-2 px-3 py-2 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800 hover:text-white hover:border-zinc-700 transition-all"
+            className="mf-studio-action"
             aria-label="About"
           >
             <Info className="w-4 h-4" />
@@ -51,7 +57,7 @@ const Header = ({
           {/* Customize Button */}
           <button
             onClick={handleSettingsClick}
-            className="flex items-center gap-2 px-3 py-2 rounded-md bg-white text-black border border-white hover:bg-gray-200 transition-all"
+            className="mf-studio-action"
             aria-label="Customize Channel"
           >
             <Settings className="w-4 h-4" />

@@ -27,3 +27,34 @@ test("authoritative processing snapshots distinguish upload, queue, retry, ready
   assert.equal(nextPollDelay(0), 3000)
   assert.equal(nextPollDelay(20), 15000)
 })
+
+test("search history recovers from corrupt storage and deduplicates legacy queries", async () => {
+  const { getSearchHistory, addSearchToHistory, deleteSearchFromHistory, clearSearchHistory } =
+    await import("../src/page/searches/searchHistory.js")
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  let stored = "invalid JSON"
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: () => stored,
+      setItem: (_key, value) => { stored = value },
+      removeItem: () => { stored = null },
+    },
+  })
+  try {
+    assert.deepEqual(getSearchHistory(), [])
+    stored = JSON.stringify({ query: "wrong shape" })
+    assert.deepEqual(getSearchHistory(), [])
+    stored = JSON.stringify([null, { query: 7 }, { query: "Video" }, { query: "  " }])
+    assert.deepEqual(getSearchHistory(), [{ query: "Video" }])
+    assert.deepEqual(addSearchToHistory("  VIDEO  ").map(item => item.query), ["VIDEO"])
+    assert.deepEqual(addSearchToHistory("   ").map(item => item.query), ["VIDEO"])
+    assert.deepEqual(deleteSearchFromHistory("VIDEO"), [])
+    addSearchToHistory("Channel")
+    assert.deepEqual(clearSearchHistory(), [])
+    assert.deepEqual(getSearchHistory(), [])
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original)
+    else delete globalThis.localStorage
+  }
+})

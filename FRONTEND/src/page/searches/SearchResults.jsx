@@ -2,12 +2,11 @@
 // CORRECTED VERSION - Handles backend {type, data} format properly
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useSearchParams, useNavigate } from "react-router-dom"
+import { Link, useSearchParams, useNavigate } from "react-router-dom"
 import axios from "axios"
-import { Clock, Eye, User, CheckCircle2, Filter } from "lucide-react"
+import { Clock, Eye, User, CheckCircle2 } from "lucide-react"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Button } from "@/components/ui/button"
 import { API_BASE_URL } from "../../../config/config"
 
 const SearchResultsPage = () => {
@@ -72,6 +71,8 @@ const SearchResultsPage = () => {
     if (!query) { navigate("/", { replace: true }); return }
     const controller = new AbortController()
     requestController.current = controller
+    setResults({ items: [], nextCursor: null })
+    setIntent(null)
     void fetchResults(null, controller.signal)
     return () => controller.abort()
   }, [query, navigate, fetchResults])
@@ -112,81 +113,32 @@ const SearchResultsPage = () => {
     return `${Math.floor(diffDays / 365)} years ago`
   }
 
-  const handleVideoClick = (videoId) => {
-    navigate(`/videos/${videoId}`)
-  }
-
-  const handleChannelClick = (channelId) => {
-    navigate(`/channel/${channelId}`)
-  }
-
   if (!query) return null
 
   return (
 <div className="w-full">
-      <div className="max-w-6xl mx-auto px-4 py-6">
+      <div className="max-w-6xl">
         
-        {/* Header with Filters */}
-        <div className="mb-6">
-          <div className="flex items-center justify-between mb-4">
-            <h1 className="text-2xl font-semibold">
-              Search results for "{query}"
-            </h1>
-            <Button variant="ghost" size="sm" className="gap-2">
-              <Filter className="w-4 h-4" />
-              Filters
-            </Button>
-          </div>
-
-          {/* Filter Tabs */}
-          <div className="flex items-center gap-3 border-b border-gray-200 dark:border-zinc-800 pb-2">
-            <button
-              onClick={() => setFilterType("all")}
-              className={`px-4 py-2 rounded-full text-sm font-medium transition-colors ${
-                filterType === "all"
-                  ? "bg-black dark:bg-white text-white dark:text-black"
-                  : "bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-zinc-700"
-              }`}
-            >
-              All
-            </button>
-            <button
-              onClick={() => setFilterType("videos")}
-              className={`px-4 py-2 rounded-full text-sm font-medium transition-colors ${
-                filterType === "videos"
-                  ? "bg-black dark:bg-white text-white dark:text-black"
-                  : "bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-zinc-700"
-              }`}
-            >
-              Videos
-            </button>
-            <button
-              onClick={() => setFilterType("channels")}
-              className={`px-4 py-2 rounded-full text-sm font-medium transition-colors ${
-                filterType === "channels"
-                  ? "bg-black dark:bg-white text-white dark:text-black"
-                  : "bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-zinc-700"
-              }`}
-            >
-              Channels
-            </button>
-          </div>
-
-          {intent && typeof intent === 'object' && (
-            <p className="text-sm text-gray-600 dark:text-gray-400 mt-3">
-              {intent.video > intent.channel 
-                ? 'Showing video-focused results' 
-                : intent.channel > intent.video 
-                ? 'Showing channel-focused results' 
-                : 'Showing mixed results'}
-            </p>
-          )}
+        <header className="mf-page-heading">
+          <h1>Search results</h1>
+          <p>Results for “{query}”</p>
+        </header>
+        <div className="mf-tabs mb-5" role="group" aria-label="Result type">
+          {["all", "videos", "channels"].map(type => (
+            <button type="button" key={type} aria-pressed={filterType === type}
+              onClick={() => setFilterType(type)}>{type}</button>
+          ))}
         </div>
+        {intent && typeof intent === "object" && (
+          <p className="sr-only">{intent.video > intent.channel ? "Video-focused results" :
+            intent.channel > intent.video ? "Channel-focused results" : "Mixed results"}</p>
+        )}
 
         {/* Error State */}
         {error && (
-          <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-lg p-4 mb-6">
+          <div role="alert" className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-lg p-4 mb-6">
             <p className="text-red-600 dark:text-red-400">{error}</p>
+            <button type="button" className="mf-button mt-3" onClick={() => fetchResults(null, requestController.current?.signal)}>Try again</button>
           </div>
         )}
 
@@ -197,14 +149,14 @@ const SearchResultsPage = () => {
               {item.type === "video" ? (
                 <VideoResult
                   video={item}
-                  onClick={() => handleVideoClick(item.id)}
+
                   formatViews={formatViews}
                   formatDate={formatDate}
                 />
               ) : (
                 <ChannelResult
                   channel={item}
-                  onClick={() => handleChannelClick(item.id)}
+
                 />
               )}
             </div>
@@ -220,8 +172,8 @@ const SearchResultsPage = () => {
           )}
 
           {/* No Results */}
-          {!loading && filteredResults.length === 0 && (
-            <div className="text-center py-12">
+          {!loading && !error && filteredResults.length === 0 && (
+            <div className="mf-empty">
               <div className="w-32 h-32 mx-auto mb-4 bg-gray-100 dark:bg-zinc-800 rounded-full flex items-center justify-center">
                 <Eye className="w-16 h-16 text-gray-400 dark:text-gray-600" />
               </div>
@@ -252,11 +204,11 @@ const SearchResultsPage = () => {
 }
 
 /* ==================== VIDEO RESULT COMPONENT ==================== */
-const VideoResult = ({ video, onClick, formatViews, formatDate }) => {
+const VideoResult = ({ video, formatViews, formatDate }) => {
   return (
-    <div
-      onClick={onClick}
-      className="flex gap-4 cursor-pointer group hover:bg-gray-50 dark:hover:bg-zinc-900/50 p-2 rounded-lg transition-colors"
+    <Link
+      to={`/videos/${video.id}`}
+      className="flex gap-4 cursor-pointer group hover:bg-accent p-2 rounded-lg transition-colors"
     >
       {/* Thumbnail */}
       <div className="relative flex-shrink-0 w-80 h-44 bg-gray-200 dark:bg-zinc-800 rounded-xl overflow-hidden">
@@ -280,7 +232,7 @@ const VideoResult = ({ video, onClick, formatViews, formatDate }) => {
 
       {/* Info */}
       <div className="flex-1 py-1">
-        <h3 className="text-lg font-semibold line-clamp-2 mb-2 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+        <h3 className="text-lg font-semibold line-clamp-2 mb-2 group-hover:underline transition-colors">
           {video.title || "Untitled Video"}
         </h3>
 
@@ -321,12 +273,12 @@ const VideoResult = ({ video, onClick, formatViews, formatDate }) => {
           </p>
         )}
       </div>
-    </div>
+    </Link>
   )
 }
 
 /* ==================== CHANNEL RESULT COMPONENT ==================== */
-const ChannelResult = ({ channel, onClick }) => {
+const ChannelResult = ({ channel }) => {
   const formatSubscribers = (count) => {
     if (!count) return "0"
     if (count >= 1000000) return `${(count / 1000000).toFixed(1)}M`
@@ -335,11 +287,11 @@ const ChannelResult = ({ channel, onClick }) => {
   }
 
   return (
-    <div
-      onClick={onClick}
-      className="flex items-start gap-6 cursor-pointer group hover:bg-gray-50 dark:hover:bg-zinc-900/50 p-4 rounded-lg transition-colors"
+    <Link
+      to={`/channel/${channel.id}`}
+      className="flex items-start gap-6 cursor-pointer group hover:bg-accent p-4 rounded-lg transition-colors"
     >
-      <Avatar className="w-32 h-32 flex-shrink-0 group-hover:ring-2 ring-blue-500 transition-all">
+      <Avatar className="w-32 h-32 flex-shrink-0 group-hover:ring-2 ring-ring transition-all">
         <AvatarImage src={channel.avatarUrl} />
         <AvatarFallback className="text-3xl">
           {channel.username?.[0]?.toUpperCase() || "U"}
@@ -348,7 +300,7 @@ const ChannelResult = ({ channel, onClick }) => {
 
       <div className="flex-1">
         <div className="flex items-center gap-2 mb-2">
-          <h3 className="text-xl font-semibold group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+          <h3 className="text-xl font-semibold group-hover:underline transition-colors">
             {channel.username || "Unknown Channel"}
           </h3>
           {channel.verified && (
@@ -383,17 +335,8 @@ const ChannelResult = ({ channel, onClick }) => {
           </p>
         )}
 
-        <button 
-          onClick={(e) => {
-            e.stopPropagation()
-            // Handle subscribe action
-          }}
-          className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-full font-medium transition-colors"
-        >
-          Subscribe
-        </button>
       </div>
-    </div>
+    </Link>
   )
 }
 

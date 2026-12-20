@@ -1,7 +1,8 @@
-import { useParams } from "react-router-dom"
+import { Link, useParams } from "react-router-dom"
 import {  useState } from "react"
 import HlsPlayer from "./HlsPlayer"
 import VideoMeta from "./VideoMeta"
+import { formatDate, formatNumber } from "../yourchannel/formatters"
 import RelatedVideos from "./RelatedVideos"
 import CommentSection from "./CommentSection"
 import { useVideoData } from "./data/userVideoData"
@@ -18,21 +19,17 @@ const Watch = () => {
 const WatchPage = ({ id }) => {
   const token = getSessionToken()
   const [showFullDescription, setShowFullDescription] = useState(false)
-const currentUser = getSessionUser()
-  // const currentUser = (() => {
-  //   if (!token) return null
-  //   try {
-  //     const payload = JSON.parse(atob(token.split(".")[1]))
-  //     return {
-  //       id: payload.id || payload.userId || payload.sub,
-  //       username: payload.username,
-  //       displayName: payload.displayName || payload.username,
-  //       avatarUrl: payload.avatarUrl || null,
-  //     }
-  //   } catch {
-  //     return null
-  //   }
-  // })()
+  const [shareStatus, setShareStatus] = useState("")
+  const currentUser = getSessionUser()
+
+  const handleShare = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href)
+      setShareStatus("Link copied.")
+    } catch {
+      setShareStatus("Couldn’t copy the link. You can copy it from the address bar.")
+    }
+  }
 
   const {
     video, setVideo, streamUrl, related, loading,
@@ -46,38 +43,18 @@ const {
   sendView, sendWatchTimeUpdate, getWatchDuration
 } = useViewTracking(id, token, API_BASE_URL)
 
-  const { handleLike, handleDislike, handleShare, handleSubscribe } = useVideoActions(
+  const { handleLike, handleDislike, handleSubscribe } = useVideoActions(
     id, token, API_BASE_URL,
     liked, setLiked, disliked, setDisliked,
     subscribed, setSubscribed, subscriberCount, setSubscriberCount,
     channelId, video, setVideo
   )
 
-  const formatViews = (views) => {
-    if (!views) return "0"
-    if (views >= 1000000) return `${(views / 1000000).toFixed(1)}M`
-    if (views >= 1000) return `${(views / 1000).toFixed(1)}K`
-    return views.toString()
-  }
-
-  const formatDate = (date) => {
-    if (!date) return ""
-    const d = new Date(date)
-    const now = new Date()
-    const diffDays = Math.ceil(Math.abs(now - d) / (1000 * 60 * 60 * 24))
-    if (diffDays === 0) return "Today"
-    if (diffDays === 1) return "Yesterday"
-    if (diffDays < 7) return `${diffDays} days ago`
-    if (diffDays < 30) return `${Math.floor(diffDays / 7)} weeks ago`
-    if (diffDays < 365) return `${Math.floor(diffDays / 30)} months ago`
-    return `${Math.floor(diffDays / 365)} years ago`
-  }
-
   if (loading) {
     return (
-      <div className="min-h-screen bg-white dark:bg-zinc-950">
-        <div className="max-w-[1800px] mx-auto px-4 md:px-8 py-6">
-          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px] gap-8">
+      <div role="status" aria-label="Loading video">
+        <div className="mf-workspace">
+          <div className="mf-watch-grid">
             <div className="space-y-4">
               <div className="aspect-video bg-zinc-200 dark:bg-zinc-800 rounded-2xl animate-pulse" />
               <div className="h-7 bg-zinc-200 dark:bg-zinc-800 rounded-xl w-3/4 animate-pulse" />
@@ -108,25 +85,26 @@ const {
 
   if (!video) {
     return (
-      <div className="min-h-screen bg-white dark:bg-zinc-950 flex items-center justify-center">
+      <div className="mf-empty">
         <div className="text-center py-20">
-          <h2 className="text-2xl font-bold mb-2 text-zinc-900 dark:text-zinc-100">Video not found</h2>
-          <p className="text-zinc-500">This video may have been removed or is unavailable</p>
+          <h1 className="mf-workspace-title">Video unavailable</h1>
+          <p className="mt-3 text-muted-foreground">This video may be private or removed.</p>
+          <Link className="mf-button mt-5" to="/">Discover videos</Link>
         </div>
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen bg-white dark:bg-zinc-950 text-black dark:text-white">
-      <div className="max-w-[1800px] mx-auto px-2 sm:px-4 md:px-6 py-4">
-        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px] gap-6">
+    <div className="mf-workspace">
+      <div className="mf-watch">
+        <div className="mf-watch-grid">
 
           {/* LEFT — Player + Meta + Comments */}
           <div className="space-y-4 min-w-0">
 
             {/* Player */}
-            <div className="w-full bg-black rounded-2xl overflow-hidden shadow-2xl aspect-video">
+            <div className="w-full bg-black rounded-md overflow-hidden border border-border aspect-video">
               {streamUrl ? (
                <HlsPlayer
   src={streamUrl}
@@ -153,7 +131,7 @@ const {
 />
 
               ) : (
-                <div className="w-full h-full flex items-center justify-center text-zinc-500 text-sm">
+                <div className="w-full h-full flex items-center justify-center text-zinc-300 text-sm">
                   Stream unavailable
                 </div>
               )}
@@ -172,8 +150,9 @@ const {
               handleLike={handleLike}
               handleDislike={handleDislike}
               handleShare={handleShare}
+              shareStatus={shareStatus}
               handleSubscribe={handleSubscribe}
-              formatViews={formatViews}
+              formatViews={formatNumber}
               formatDate={formatDate}
             />
 
@@ -190,16 +169,10 @@ const {
           </div>
 
           {/* RIGHT — Related */}
-          <div className="xl:border-l xl:border-zinc-200 xl:dark:border-zinc-800 xl:pl-6">
-            <h3 className="text-sm font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-4 hidden xl:block">
-              Up next
-            </h3>
-            <RelatedVideos
-              videos={related}
-              formatViews={formatViews}
-              formatDate={formatDate}
-            />
-          </div>
+          <aside className="mf-watch-related" aria-label="Related videos">
+            <div className="mf-section-heading"><h2>Up next</h2></div>
+            <RelatedVideos videos={related} />
+          </aside>
 
         </div>
       </div>

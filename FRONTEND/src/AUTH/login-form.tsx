@@ -1,122 +1,60 @@
-import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
-import axios from "axios"
+import { Link, useLocation, useNavigate } from "react-router-dom"
 import { useState } from "react"
-import { useNavigate, useLocation } from "react-router-dom"
+import axios from "axios"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import { returnPath, clearSession } from "../lib/session"
 import { API_BASE_URL } from "../../config/config"
 
-export function LoginForm({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
+export function LoginForm() {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [loading, setLoading] = useState(false)
-
+  const [error, setError] = useState("")
   const navigate = useNavigate()
   const location = useLocation()
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleLogin = async (event: React.FormEvent) => {
+    event.preventDefault()
     setLoading(true)
-
+    setError("")
     try {
-      const res = await axios.post(`${API_BASE_URL}/login`, {
-        email,
-        password,
-      })
-
-      const { user, token } = res.data
-
-      if (token && user) {
-        clearSession()
-        localStorage.setItem("token", token) 
-        localStorage.setItem("user", JSON.stringify(user))
-
-        navigate(returnPath(location.state?.from), { replace: true })
-      } else {
-        alert("Invalid login response")
+      const { data: { user, token } } = await axios.post(`${API_BASE_URL}/login`, { email, password })
+      if (!token || !user) {
+        setError("Invalid login response.")
+        return
       }
-    } catch (err: any) {
-      alert(err.response?.data?.message || "Something went wrong")
+      clearSession()
+      localStorage.setItem("token", token)
+      localStorage.setItem("user", JSON.stringify(user))
+      navigate(returnPath(location.state?.from), { replace: true })
+    } catch (error) {
+      setError((axios.isAxiosError(error) && error.response?.data?.message) || "Couldn’t sign in. Try again.")
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <div className={cn("flex flex-col gap-6", className)} {...props}>
-      <Card className="bg-black text-white border-white">
-        <CardHeader>
-          <CardTitle className="text-white">Login to your account</CardTitle>
-          <CardDescription className="text-gray-400">
-            Enter your email below to login to your account
-          </CardDescription>
-        </CardHeader>
-
-        <CardContent>
-          <form onSubmit={handleLogin}>
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="email" className="text-white">Email</FieldLabel>
-                <Input
-                  id="email"
-                  type="email"
-                  placeholder="m@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                  className="bg-zinc-900 border-white text-white placeholder:text-gray-500 focus:border-white"
-                />
-              </Field>
-
-              <Field>
-                <FieldLabel htmlFor="password" className="text-white">Password</FieldLabel>
-                <Input
-                  id="password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  className="bg-zinc-900 border-white text-white placeholder:text-gray-500 focus:border-white"
-                />
-              </Field>
-
-              <Field>
-                <Button
-                  type="submit"
-                  className="w-full bg-white text-black hover:bg-gray-200"
-                  disabled={loading}
-                >
-                  {loading ? "Logging in..." : "Login"}
-                </Button>
-
-                <FieldDescription className="text-center text-gray-400">
-                  Don&apos;t have an account?{" "}
-                  <a href="/Signup" className="underline text-white hover:text-gray-300">
-                    Sign up
-                  </a>
-                </FieldDescription>
-              </Field>
-            </FieldGroup>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
+    <form onSubmit={handleLogin} className="mf-form">
+      <FieldGroup>
+        <Field>
+          <FieldLabel htmlFor="email">Email</FieldLabel>
+          <Input id="email" type="email" autoComplete="email" required value={email}
+            onChange={event => setEmail(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="password">Password</FieldLabel>
+          <Input id="password" type="password" autoComplete="current-password" required value={password}
+            onChange={event => setPassword(event.target.value)} />
+        </Field>
+        {error && <p className="mf-form-error" role="alert">{error}</p>}
+        {location.state?.registered && !error && <p role="status">Account created. Sign in to continue.</p>}
+        <button type="submit" className="mf-button mf-button-primary" disabled={loading}>
+          {loading ? "Signing in…" : "Sign in"}
+        </button>
+      </FieldGroup>
+      <p className="mf-auth-switch">New to Media-Flow? <Link to="/signup">Create an account</Link></p>
+    </form>
   )
 }

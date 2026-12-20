@@ -1,13 +1,10 @@
-import { LoginForm } from '@/AUTH/login-form'
+import AuthShell from "./AuthShell"
+import { LoginForm } from "./login-form"
 
-const Signin = () => {
+export default function Signin() {
   return (
-    <div className="min-h-screen w-full bg-black flex items-center justify-center p-6 md:p-10">
-      <div className="w-full max-w-sm">
-        <LoginForm />
-      </div>
-    </div>
+    <AuthShell title="Sign in" description="Pick up where you left off.">
+      <LoginForm />
+    </AuthShell>
   )
 }
-
-export default Signin

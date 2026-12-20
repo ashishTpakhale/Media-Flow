@@ -1,428 +1,127 @@
-// src/components/Topbar.jsx
-// Enhanced Topbar with YouTube-style search dropdown — mobile responsive
-
-import { Menu, Search, Video, Bell, Moon, Sun, Clock, X, TrendingUp } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { ArrowUpRight, ChevronDown, Clock, Moon, Plus, Search, Sun, UserRound, X } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { Link, useNavigate } from "react-router-dom"
+import Brand from "@/components/Brand"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
-import { useEffect, useState, useRef } from "react"
-import { clearSession, getSessionUser } from "../../../lib/session"
-import { useNavigate } from "react-router-dom"
 import {
-  getSearchHistory,
-  addSearchToHistory,
-  deleteSearchFromHistory,
-  clearSearchHistory,
-  formatSearchTime
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { clearSession, getSessionUser } from "../../../lib/session"
+import {
+  getSearchHistory, addSearchToHistory, deleteSearchFromHistory, clearSearchHistory,
 } from "../../searches/searchHistory"
 
-// Mock trending searches (you can fetch from API later)
-const TRENDING_SEARCHES = [
-  "AI tutorials",
-  "React hooks explained",
-  "Best coding practices 2025",
-  "JavaScript async await",
-  "CSS animations"
-]
-
-const Topbar = ({
-  sidebarOpen,
-  setSidebarOpen,
-  darkMode,
-  toggleDarkMode,
-}) => {
+function VideoSearch() {
   const navigate = useNavigate()
-  const searchInputRef = useRef(null)
-  const mobileSearchInputRef = useRef(null)
-  const dropdownRef = useRef(null)
-
+  const form = useRef(null)
+  const input = useRef(null)
   const [query, setQuery] = useState("")
-  const [showDropdown, setShowDropdown] = useState(false)
-  const [searchHistory, setSearchHistory] = useState(getSearchHistory)
-  const [hoveredItem, setHoveredItem] = useState(null)
-  // Mobile: toggle full-width search bar
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [history, setHistory] = useState(getSearchHistory)
 
-  const user = getSessionUser()
-
-  // Focus mobile search input when it opens
   useEffect(() => {
-    if (mobileSearchOpen) {
-      setTimeout(() => mobileSearchInputRef.current?.focus(), 50)
+    const dismiss = (event) => {
+      if (!form.current?.contains(event.target)) setOpen(false)
     }
-  }, [mobileSearchOpen])
-
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target) &&
-        searchInputRef.current &&
-        !searchInputRef.current.contains(event.target)
-      ) {
-        setShowDropdown(false)
-      }
+    const shortcut = (event) => {
+      if (event.key !== "/" || event.altKey || event.ctrlKey || event.metaKey ||
+          event.defaultPrevented || event.target.closest?.("input, textarea, select, [contenteditable], [role='dialog']")) return
+      event.preventDefault()
+      input.current?.focus()
     }
-    document.addEventListener("mousedown", handleClickOutside)
-    return () => document.removeEventListener("mousedown", handleClickOutside)
+    document.addEventListener("pointerdown", dismiss)
+    document.addEventListener("keydown", shortcut)
+    return () => {
+      document.removeEventListener("pointerdown", dismiss)
+      document.removeEventListener("keydown", shortcut)
+    }
   }, [])
 
-  // Handle search execution
-  const handleSearch = (searchQuery = query) => {
-    if (!searchQuery.trim()) return
-    const updated = addSearchToHistory(searchQuery)
-    setSearchHistory(updated)
-    navigate(`/results?q=${encodeURIComponent(searchQuery)}`)
-    setShowDropdown(false)
-    setMobileSearchOpen(false)
+  const search = (value) => {
+    const term = value.trim()
+    if (!term) return
+    setHistory(addSearchToHistory(term))
+    setOpen(false)
     setQuery("")
+    navigate(`/results?q=${encodeURIComponent(term)}`)
   }
-
-
-
-  const handleSignout = () => {
-    clearSession()
-    navigate("/signin", { replace: true })
-  }
-  const handleKeyDown = (e) => {
-    if (e.key === "Enter") handleSearch()
-    if (e.key === "Escape") setMobileSearchOpen(false)
-  }
-
-
-  const handleDeleteHistory = (itemQuery, e) => {
-    e.stopPropagation()
-    const updated = deleteSearchFromHistory(itemQuery)
-    setSearchHistory(updated)
-  }
-
-  const handleClearAll = () => {
-    const updated = clearSearchHistory()
-    setSearchHistory(updated)
-  }
-
-  const handleHistoryClick = (itemQuery) => {
-    setQuery(itemQuery)
-    handleSearch(itemQuery)
-  }
-
-  // Shared search dropdown content
-  const renderSearchDropdown = () => (
-    <div
-      ref={dropdownRef}
-      className="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-lg shadow-xl max-h-[70vh] overflow-y-auto z-50"
-    >
-      {searchHistory.length > 0 && (
-        <div className="border-b border-gray-200 dark:border-zinc-800">
-          <div className="flex items-center justify-between px-4 py-3">
-            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Search History</span>
-            <button
-              onClick={handleClearAll}
-              className="text-xs text-blue-600 dark:text-blue-400 hover:underline uppercase font-medium"
-            >
-              Clear all
-            </button>
-          </div>
-          {searchHistory.map((item, index) => (
-            <div
-              key={index}
-              onClick={() => handleHistoryClick(item.query)}
-              onMouseEnter={() => setHoveredItem(index)}
-              onMouseLeave={() => setHoveredItem(null)}
-              className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer group"
-            >
-              {item.thumbnailUrl ? (
-                <img src={item.thumbnailUrl} alt={item.query} className="w-10 h-10 rounded object-cover flex-shrink-0" />
-              ) : (
-                <div className="w-10 h-10 flex items-center justify-center flex-shrink-0">
-                  <Clock className="w-5 h-5 text-gray-500 dark:text-gray-400" />
-                </div>
-              )}
-              <div className="flex-1 min-w-0">
-                <p className="text-sm text-gray-900 dark:text-gray-100 truncate">{item.query}</p>
-                <p className="text-xs text-gray-500 dark:text-gray-400">{formatSearchTime(item.timestamp)}</p>
-              </div>
-              {hoveredItem === index && (
-                <button
-                  onClick={(e) => handleDeleteHistory(item.query, e)}
-                  className="p-1.5 hover:bg-gray-200 dark:hover:bg-zinc-700 rounded-full transition-colors"
-                >
-                  <X className="w-4 h-4 text-gray-600 dark:text-gray-400" />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {!query.trim() && (
-        <div>
-          <div className="px-4 py-3 border-b border-gray-200 dark:border-zinc-800">
-            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Trending Searches</span>
-          </div>
-          {TRENDING_SEARCHES.map((trend, index) => (
-            <div
-              key={index}
-              onClick={() => handleHistoryClick(trend)}
-              className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
-            >
-              <TrendingUp className="w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
-              <span className="text-sm text-gray-900 dark:text-gray-100">{trend}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {searchHistory.length === 0 && !query.trim() && (
-        <div className="px-4 py-8 text-center">
-          <Clock className="w-12 h-12 text-gray-300 dark:text-gray-700 mx-auto mb-2" />
-          <p className="text-sm text-gray-500 dark:text-gray-400">No search history</p>
-        </div>
-      )}
-    </div>
-  )
 
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 bg-white dark:bg-zinc-950 border-b border-gray-200 dark:border-zinc-800">
-      {/* ── Mobile full-width search bar (hidden on md+) ── */}
-      {mobileSearchOpen && (
-        <div className="flex md:hidden items-center gap-2 px-2 py-2">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => { setMobileSearchOpen(false); setQuery("") }}
-            className="flex-shrink-0"
-          >
-            <X className="h-5 w-5" />
-          </Button>
-
-          <div className="flex flex-1 items-center relative">
-            <div className="flex flex-1 items-center border border-gray-300 dark:border-zinc-700 rounded-l-full">
-              <Input
-                ref={mobileSearchInputRef}
-                placeholder="Search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={handleKeyDown}
-                onFocus={() => setShowDropdown(true)}
-                className="border-0 bg-transparent px-4 focus-visible:ring-0"
-              />
-            </div>
-            <Button
-              onClick={() => handleSearch()}
-              className="rounded-r-full px-4 bg-gray-100 dark:bg-zinc-800 hover:bg-gray-200 dark:hover:bg-zinc-700"
-            >
-              <Search className="h-4 w-4" />
-            </Button>
-
-            {showDropdown && (
-              renderSearchDropdown()
-            )}
+    <form
+      className="mf-search" role="search" ref={form}
+      onSubmit={(event) => { event.preventDefault(); search(query) }}
+      onKeyDown={(event) => { if (event.key === "Escape") { setOpen(false); input.current?.focus() } }}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}
+    >
+      <button type="submit" aria-label="Search" className="mf-search-submit"><Search size={18} /></button>
+      <input ref={input} type="search" value={query} onFocus={() => setOpen(true)}
+        onChange={(event) => { setQuery(event.target.value); setOpen(true) }}
+        placeholder="Search videos or channels" aria-label="Search videos or channels"
+        aria-keyshortcuts="/" autoComplete="off" />
+      <kbd aria-hidden="true">/</kbd>
+      {open && !query.trim() && history.length > 0 && (
+        <div className="mf-search-history">
+          <div className="mf-search-history-header">
+            <span>Recent searches</span>
+            <button type="button" onClick={() => { setHistory(clearSearchHistory()); input.current?.focus() }}>Clear all</button>
           </div>
+          {history.map(({ query: term }) => (
+            <div className="mf-search-history-row" key={term}>
+              <button type="button" onClick={() => search(term)}><Clock size={16} aria-hidden="true" /><span>{term}</span></button>
+              <button type="button" aria-label={`Remove ${term} from search history`}
+                onClick={() => { setHistory(deleteSearchFromHistory(term)); input.current?.focus() }}><X size={16} /></button>
+            </div>
+          ))}
         </div>
       )}
+    </form>
+  )
+}
 
-      {/* ── Main topbar row ── */}
-      <div className={`flex items-center justify-between px-2 sm:px-4 py-2 ${mobileSearchOpen ? "hidden md:flex" : "flex"}`}>
+export default function Topbar({ darkMode, toggleDarkMode }) {
+  const navigate = useNavigate()
+  const user = getSessionUser()
+  const ModeIcon = darkMode ? Sun : Moon
+  const modeLabel = darkMode ? "Switch to light mode" : "Switch to dark mode"
 
-        {/* Left — Menu & Logo */}
-        <div className="flex items-center gap-2 sm:gap-4 flex-shrink-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setSidebarOpen(!sidebarOpen)}
-          >
-            <Menu className="h-6 w-6" />
-          </Button>
-
-          <div
-            className="flex items-center gap-1 cursor-pointer"
-            onClick={() => navigate("/")}
-          >
-            <Video className="h-7 w-7 text-red-600" />
-            <span className="text-xl font-semibold hidden sm:inline">StreamForge</span>
-          </div>
-        </div>
-
-        {/* Center — Search Bar (desktop / tablet) */}
-        <div className="hidden md:flex flex-1 max-w-2xl mx-4 relative">
-          <div className="flex flex-1 items-center border border-gray-300 dark:border-zinc-700 rounded-l-full">
-            <Input
-              ref={searchInputRef}
-              placeholder="Search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={handleKeyDown}
-              onFocus={() => setShowDropdown(true)}
-              className="border-0 bg-transparent px-4 focus-visible:ring-0"
-            />
-          </div>
-          <Button
-            onClick={() => handleSearch()}
-            className="rounded-r-full px-6 bg-gray-100 dark:bg-zinc-800 hover:bg-gray-200 dark:hover:bg-zinc-700"
-          >
-            <Search className="h-5 w-5" />
-          </Button>
-
-          {showDropdown && (
-            <div
-              ref={dropdownRef}
-              className="absolute top-full left-0 right-12 mt-1 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-lg shadow-xl max-h-[70vh] overflow-y-auto z-50"
-            >
-              {searchHistory.length > 0 && (
-                <div className="border-b border-gray-200 dark:border-zinc-800">
-                  <div className="flex items-center justify-between px-4 py-3">
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Search History</span>
-                    <button
-                      onClick={handleClearAll}
-                      className="text-xs text-blue-600 dark:text-blue-400 hover:underline uppercase font-medium"
-                    >
-                      Clear all
-                    </button>
-                  </div>
-                  {searchHistory.map((item, index) => (
-                    <div
-                      key={index}
-                      onClick={() => handleHistoryClick(item.query)}
-                      onMouseEnter={() => setHoveredItem(index)}
-                      onMouseLeave={() => setHoveredItem(null)}
-                      className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer group"
-                    >
-                      {item.thumbnailUrl ? (
-                        <img src={item.thumbnailUrl} alt={item.query} className="w-10 h-10 rounded object-cover flex-shrink-0" />
-                      ) : (
-                        <div className="w-10 h-10 flex items-center justify-center flex-shrink-0">
-                          <Clock className="w-5 h-5 text-gray-500 dark:text-gray-400" />
-                        </div>
-                      )}
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm text-gray-900 dark:text-gray-100 truncate">{item.query}</p>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">{formatSearchTime(item.timestamp)}</p>
-                      </div>
-                      {hoveredItem === index && (
-                        <button
-                          onClick={(e) => handleDeleteHistory(item.query, e)}
-                          className="p-1.5 hover:bg-gray-200 dark:hover:bg-zinc-700 rounded-full transition-colors"
-                        >
-                          <X className="w-4 h-4 text-gray-600 dark:text-gray-400" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {!query.trim() && (
-                <div>
-                  <div className="px-4 py-3 border-b border-gray-200 dark:border-zinc-800">
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Trending Searches</span>
-                  </div>
-                  {TRENDING_SEARCHES.map((trend, index) => (
-                    <div
-                      key={index}
-                      onClick={() => handleHistoryClick(trend)}
-                      className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
-                    >
-                      <TrendingUp className="w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
-                      <span className="text-sm text-gray-900 dark:text-gray-100">{trend}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {searchHistory.length === 0 && !query.trim() && (
-                <div className="px-4 py-8 text-center">
-                  <Clock className="w-12 h-12 text-gray-300 dark:text-gray-700 mx-auto mb-2" />
-                  <p className="text-sm text-gray-500 dark:text-gray-400">No search history</p>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Right — Actions & Profile */}
-        <div className="flex items-center gap-1 sm:gap-2 flex-shrink-0">
-          {/* Mobile search icon */}
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setMobileSearchOpen(true)}
-            className="md:hidden"
-          >
-            <Search className="h-5 w-5" />
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={toggleDarkMode}
-            className="hidden sm:inline-flex"
-          >
-            {darkMode ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => navigate("/upload")}
-            className="hidden sm:inline-flex"
-          >
-            <Video className="h-5 w-5" />
-          </Button>
-
-          <Button variant="ghost" size="icon" className="hidden sm:inline-flex">
-            <Bell className="h-5 w-5" />
-          </Button>
-
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-9 w-9 rounded-full p-0">
-                <Avatar>
-                  {user?.avatarUrl ? (
-                    <AvatarImage src={user.avatarUrl} />
-                  ) : (
-                    <AvatarFallback>
-                      {user?.displayName?.[0]?.toUpperCase() || "U"}
-                    </AvatarFallback>
-                  )}
+  return (
+    <header className="mf-topbar">
+      <Brand />
+      <VideoSearch />
+      <div className="mf-topbar-actions">
+        <button type="button" className="mf-icon mf-theme-button" aria-label={modeLabel} title={modeLabel} onClick={toggleDarkMode}>
+          <ModeIcon size={18} />
+        </button>
+        <Link className="mf-button mf-button-primary mf-upload" to="/upload" aria-label="Upload video">
+          <Plus size={18} aria-hidden="true" /><span>Upload</span>
+        </Link>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className="mf-account" aria-label="Account menu">
+              {user ? (
+                <Avatar className="size-8">
+                  <AvatarImage src={user.avatarUrl} />
+                  <AvatarFallback>{(user.displayName || user.username || "U")[0].toUpperCase()}</AvatarFallback>
                 </Avatar>
-              </Button>
-            </DropdownMenuTrigger>
-
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>
-                <p className="text-sm font-medium">{user?.displayName || "User"}</p>
-                <p className="text-xs text-muted-foreground">{user?.email}</p>
-              </DropdownMenuLabel>
+              ) : <UserRound size={18} aria-hidden="true" />}
+              <ChevronDown className="mf-account-chevron" size={13} aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-44">
+            {user && <>
+              <DropdownMenuLabel>{user.displayName || user.username}</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => navigate("/channel")}>Your channel</DropdownMenuItem>
-              <DropdownMenuItem>Settings</DropdownMenuItem>
-              {/* Dark mode visible in dropdown on mobile */}
-              <DropdownMenuItem onClick={toggleDarkMode} className="sm:hidden">
-                {darkMode ? "Light" : "Dark"} mode
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => navigate("/upload")} className="sm:hidden">
-                Upload video
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-              onClick={handleSignout}
-              >{user ? "Sign out" : "Sign in"}</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+              <DropdownMenuItem asChild><Link to="/channel">Your channel <ArrowUpRight className="ml-auto" /></Link></DropdownMenuItem>
+            </>}
+            <DropdownMenuItem onSelect={toggleDarkMode}>{modeLabel}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {user ? (
+              <DropdownMenuItem onSelect={() => { clearSession(); navigate("/signin", { replace: true }) }}>Sign out</DropdownMenuItem>
+            ) : <DropdownMenuItem asChild><Link to="/signin">Sign in</Link></DropdownMenuItem>}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </header>
   )
 }
-
-export default Topbar

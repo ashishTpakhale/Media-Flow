@@ -247,7 +247,7 @@ const ChannelPage = () => {
 
   // --- Render ---
   return (
-    <div className="min-h-screen bg-black text-white selection:bg-white selection:text-black">
+    <div className="mf-studio">
       <Header 
         aboutData={aboutData}
         subscriberCount={subscriberCount}
@@ -255,7 +255,7 @@ const ChannelPage = () => {
         handleSettingsClick={() => setOpenEdit(true)}
       />
 
-      <main className="max-w-7xl mx-auto px-6 py-10 space-y-10">
+      <main className="mf-studio-content space-y-7">
         
         {/* Stats Section */}
         <StatsSection 
@@ -270,17 +270,17 @@ const ChannelPage = () => {
               Your Videos
             </h2>
             <p className="text-zinc-500 text-sm mt-1">
-              Manage your content and performance metrics.
+              Manage uploads and open per-video analytics.
             </p>
           </div>
 
           <button
             onClick={loadVideos}
             disabled={loading}
-            className="flex items-center justify-center gap-2 px-5 py-2.5 rounded-md bg-white text-black font-medium hover:bg-gray-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            className="mf-studio-action"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh Data</span>
+            <span>Refresh videos</span>
           </button>
         </div>
 
@@ -294,7 +294,7 @@ const ChannelPage = () => {
           </div>
         ) : videos.length === 0 ? (
           // Empty State
-          <div className="flex flex-col items-center justify-center py-24 border border-dashed border-zinc-800 rounded-2xl bg-zinc-900/20">
+          <div className="flex flex-col items-center justify-center px-4 py-16 border border-dashed border-zinc-700 rounded-md bg-[#1e211b]">
             <div className="w-16 h-16 bg-zinc-900 rounded-full flex items-center justify-center mb-4">
               <Video className="w-8 h-8 text-zinc-500" />
             </div>
@@ -302,7 +302,7 @@ const ChannelPage = () => {
             <p className="text-zinc-400 mt-2 max-w-sm text-center">
               Start sharing your story with the world. Upload your first video to get started.
             </p>
-            <button onClick={() => navigate("/upload")} className="mt-6 px-6 py-2.5 bg-white text-black rounded-md font-medium hover:bg-gray-200 transition-colors flex items-center gap-2">
+            <button onClick={() => navigate("/upload")} className="mt-6 mf-button mf-button-primary">
               <Upload className="w-4 h-4" />
               Upload Video
             </button>

@@ -52,7 +52,7 @@ const VideoAnalyticsPage = () => {
   // 1. Premium Loading State
   if (loading) {
     return (
-      <div className="min-h-screen bg-black flex flex-col items-center justify-center">
+      <div className="mf-studio flex flex-col items-center justify-center">
         <div className="relative">
           <div className="w-12 h-12 border-2 border-zinc-800 rounded-full"></div>
           <div className="absolute top-0 left-0 w-12 h-12 border-2 border-t-white rounded-full animate-spin"></div>
@@ -65,7 +65,7 @@ const VideoAnalyticsPage = () => {
   // 2. Error State
   if (error) {
     return (
-      <div className="min-h-screen bg-black flex flex-col items-center justify-center p-6">
+      <div className="mf-studio flex flex-col items-center justify-center p-6">
         <div className="bg-zinc-900/50 border border-zinc-800 p-8 rounded-lg max-w-md w-full text-center">
           <AlertCircle className="w-12 h-12 text-white mx-auto mb-4" />
           <h2 className="text-xl font-semibold text-white mb-2">Unable to Load Data</h2>
@@ -82,7 +82,7 @@ const VideoAnalyticsPage = () => {
     )
   }
   return (
-    <div className="min-h-screen bg-black px-6 py-8 md:px-12">
+    <div className="mf-studio px-6 py-8 md:px-12">
       <div className="max-w-7xl mx-auto space-y-8">
         
         {/* 3. Header & Navigation */}
@@ -96,18 +96,12 @@ const VideoAnalyticsPage = () => {
               <ArrowLeft className="w-4 h-4 mr-2" />
               Back
             </Button>
-            <h1 className="text-3xl font-semibold tracking-tight text-white">
+            <h1 className="mf-workspace-title text-white">
               Video Analytics
             </h1>
             <p className="text-zinc-500 text-sm">
               Detailed performance metrics for video ID: <span className="font-mono text-zinc-300">{videoId}</span>
             </p>
-          </div>
-          
-          {/* Live Indicator */}
-          <div className="flex items-center gap-2">
-             <span className="text-xs text-zinc-600 uppercase tracking-wider font-semibold">Live Data</span>
-             <div className="w-2 h-2 rounded-full bg-white animate-pulse"></div>
           </div>
         </div>
 

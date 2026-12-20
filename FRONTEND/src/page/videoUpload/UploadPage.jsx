@@ -34,29 +34,12 @@ const VideoUpload = () => {
   const videoIdRef = useRef(restoredId)
   const syncRef = useRef(() => {})
   const syncEpoch = useRef(0)
-  const [darkMode, setDarkMode] = useState(() => {
-    const saved = localStorage.getItem("theme")
-    return saved ? saved === "dark" : true
-  })
-
   /* ---------------- REFS ---------------- */
   const videoRef = useRef()
   const thumbRef = useRef()
   const xhrRef = useRef()
   const attemptRef = useRef(null)
 
-
-  /* ---------------- DARK MODE SYNC ---------------- */
-  useEffect(() => {
-    const root = document.documentElement
-    if (darkMode) {
-      root.classList.add("dark")
-      localStorage.setItem("theme", "dark")
-    } else {
-      root.classList.remove("dark")
-      localStorage.setItem("theme", "light")
-    }
-  }, [darkMode])
 
   // Socket events are invalidation hints. Only a fresh owner-scoped response changes processing state.
   useEffect(() => {
@@ -443,47 +426,25 @@ const VideoUpload = () => {
 
   /* ---------------- UI ---------------- */
   return (
-    <div className="min-h-screen px-4 py-0 sm:px-6 lg:px-8 bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-50 transition-colors duration-300">
+    <div className="mf-workspace mf-upload-page">
       <div className="max-w-4xl mx-auto">
 
-        {/* HEADER */}
-        <header className="flex items-center justify-between mb-8 pb-6 border-b border-neutral-200 dark:border-neutral-800">
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight bg-gradient-to-r from-neutral-900 to-neutral-600 dark:from-neutral-100 dark:to-neutral-400 bg-clip-text text-transparent">
-              Upload Video
-            </h1>
-            <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
-              New videos stay private until you publish them
-            </p>
-          </div>
-
-          <button
-            onClick={() => setDarkMode(prev => !prev)}
-            className="group relative px-4 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 
-                     bg-white dark:bg-neutral-900 hover:border-neutral-400 dark:hover:border-neutral-600 
-                     transition-all duration-200 shadow-sm hover:shadow"
-            aria-label="Toggle theme"
-          >
-            <span className="text-sm font-medium text-neutral-700 dark:text-neutral-300">
-              {darkMode ? "☀️ Light" : "🌙 Dark"}
-            </span>
-          </button>
+        <header className="mf-page-heading">
+          <h1>Upload video</h1>
+          <p>New videos stay private until you publish them.</p>
         </header>
 
         <form
           onSubmit={submit}
-          className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 
-                   rounded-2xl p-6 sm:p-8 space-y-6 shadow-lg transition-colors duration-300"
+          className="mf-upload-form space-y-6"
         >
 
           {/* VIDEO PICKER */}
           <div>
-            <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-3">
-              Video File
-            </label>
-            <div
-              onClick={() => !uploading && videoRef.current.click()}
-              className={`relative border-2 border-dashed rounded-xl p-12 text-center transition-all duration-200
+            <p className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-3">Video file</p>
+            <button type="button" disabled={uploading}
+              onClick={() => videoRef.current.click()}
+              className={`relative w-full border-2 border-dashed rounded-xl p-5 sm:p-10 text-center transition-all duration-200
                        ${video 
                          ? 'border-emerald-400 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/20' 
                          : 'border-neutral-300 dark:border-neutral-700 hover:border-neutral-400 dark:hover:border-neutral-600 bg-neutral-50 dark:bg-neutral-950/50'
@@ -504,13 +465,14 @@ const VideoUpload = () => {
                 <div className="flex flex-col items-center">
                   <UploadCloud className="mb-3 text-neutral-400 dark:text-neutral-500" size={40} strokeWidth={1.5} />
                   <p className="text-sm font-medium text-neutral-700 dark:text-neutral-300">
-                    Click to select video
+                    Choose a video file
                   </p>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
                     MP4, MOV, AVI • Max {uploadLimitLabel}
                   </p>
                 </div>
               )}
+            </button>
               <input
                 ref={videoRef}
                 type="file"
@@ -519,15 +481,15 @@ const VideoUpload = () => {
                 disabled={uploading}
                 onChange={e => handleVideo(e.target.files[0])}
               />
-            </div>
           </div>
 
           {/* TITLE */}
           <div>
-            <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-2">
+            <label htmlFor="upload-title" className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-2">
               Title *
             </label>
             <input
+              id="upload-title"
               value={title}
               onChange={e => setTitle(e.target.value)}
               disabled={uploading}
@@ -541,10 +503,11 @@ const VideoUpload = () => {
 
           {/* DESCRIPTION */}
           <div>
-            <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-2">
+            <label htmlFor="upload-description" className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-2">
               Description
             </label>
             <textarea
+              id="upload-description"
               value={description}
               onChange={e => setDescription(e.target.value)}
               disabled={uploading}
@@ -559,17 +522,18 @@ const VideoUpload = () => {
 
           {/* THUMBNAIL */}
           <div>
-            <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-2">
+            <label htmlFor="upload-thumbnail" className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-2">
               Thumbnail (Optional)
             </label>
-            <div className="flex items-start gap-4">
+            <div className="flex flex-wrap items-start gap-4">
               <input
+                id="upload-thumbnail"
                 ref={thumbRef}
                 type="file"
                 accept="image/jpeg,image/png,image/gif,image/webp"
                 disabled={uploading}
                 onChange={e => handleThumbnail(e.target.files[0])}
-                className="flex-1 text-sm text-neutral-600 dark:text-neutral-400
+                className="min-w-0 max-w-full flex-1 text-sm text-neutral-600 dark:text-neutral-400
                          file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0
                          file:text-sm file:font-medium file:cursor-pointer
                          file:bg-neutral-100 dark:file:bg-neutral-800 
@@ -586,7 +550,7 @@ const VideoUpload = () => {
                   />
                   {!uploading && (
                     <button
-                      type="button"
+                      type="button" aria-label="Remove thumbnail"
                       onClick={() => {
                         setThumbnail(null)
                         setThumbnailPreview(null)
